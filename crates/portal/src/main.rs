@@ -1,5 +1,6 @@
 mod access;
 mod connections;
+mod landing;
 mod storage;
 mod tenants;
 mod workos;
@@ -130,7 +131,9 @@ async fn main() -> Result<(), Box<dyn Error>> {
 
 fn app(state: Arc<Portal>) -> Router {
     Router::new()
-        .route("/", get(landing))
+        .route("/", get(landing::page))
+        .route("/assets/site-v1/lintdrive-demo.mp4", get(landing::demo))
+        .route("/assets/site-v1/{file}", get(landing::asset))
         .route("/manage", get(page))
         .route("/auth/login", get(workos::login))
         .route("/auth/callback", get(workos::callback))
@@ -161,10 +164,6 @@ fn app(state: Arc<Portal>) -> Router {
         .layer(DefaultBodyLimit::max(4096))
         .layer(middleware::from_fn(security_headers))
         .with_state(state)
-}
-
-async fn landing() -> Html<&'static str> {
-    Html(include_str!("web/landing.html"))
 }
 
 async fn page(State(portal): PortalState, headers: HeaderMap) -> ApiResult<Response> {
@@ -547,7 +546,9 @@ fn check_origin(portal: &Portal, headers: &HeaderMap) -> ApiResult<()> {
 async fn security_headers(request: axum::extract::Request, next: Next) -> Response {
     let mut response = next.run(request).await;
     let headers = response.headers_mut();
-    headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    headers
+        .entry(header::CACHE_CONTROL)
+        .or_insert(HeaderValue::from_static("no-store"));
     headers.insert(
         header::REFERRER_POLICY,
         HeaderValue::from_static("no-referrer"),
