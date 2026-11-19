@@ -33,6 +33,7 @@ struct Desktop {
     notice: String,
     connection_configured: bool,
     mount_point: String,
+    fast_reads: bool,
     close_after_unmount: bool,
 }
 
@@ -70,6 +71,7 @@ impl Desktop {
             notice: "Check JuiceFS before connecting a drive.".to_owned(),
             connection_configured,
             mount_point,
+            fast_reads: false,
             close_after_unmount: false,
         }
     }
@@ -180,6 +182,13 @@ impl Desktop {
                 );
                 ui.add_space(15.0);
 
+                ui.add_enabled(
+                    self.phase == Phase::Idle,
+                    egui::Checkbox::new(&mut self.fast_reads, "Cache repeated reads"),
+                )
+                .on_hover_text("This can briefly show older changes from other devices.");
+                ui.add_space(12.0);
+
                 ui.horizontal_wrapped(|ui| {
                     if self.phase == Phase::Idle {
                         let can_mount =
@@ -189,7 +198,10 @@ impl Desktop {
                             .clicked()
                         {
                             self.perform(
-                                Action::Mount(PathBuf::from(&self.mount_point)),
+                                Action::Mount {
+                                    path: PathBuf::from(&self.mount_point),
+                                    fast_reads: self.fast_reads,
+                                },
                                 "Starting JuiceFS…",
                             );
                         }

@@ -15,6 +15,8 @@ LINTDRIVE_METADATA_ENDPOINT='postgres://lintdrive@db.example.com/lintdrive?sslmo
 
 The app uses `juicefs` from `PATH` by default. Set `LINTDRIVE_JUICEFS_BIN` to use a specific executable and `LINTDRIVE_MOUNT_POINT` to prefill the mount location. Select an empty folder on macOS or Linux, or an unused drive letter such as `L:` on Windows. Once mounted, use **Open folder** or pass that path to your local agent as its workspace.
 
+Select **Cache repeated reads** before mounting to let JuiceFS reuse open-file metadata for one second. Linux also caches directory listings on kernels that support it. Other devices' edits can take longer to appear with this option. JuiceFS keeps its usual write and flush behavior in either mode.
+
 ### Local development volume
 
 An isolated directory with SQLite metadata and a local object store lets you test without an R2 account or a database server. These commands use a Bash-compatible shell.

@@ -55,3 +55,17 @@ An HQC1 writer created and edited files on its write mount. A Mac mini reader po
 | Edited bytes become readable to the Mac | 70 / 72 ms | 567 / 639 ms |
 
 The R2 reader retried 20 incomplete HTTP responses while the underlying files were being overwritten in place. All 40 observations eventually returned the expected bytes. A dropped HTTP upload hid the partially received object on both backends. A fresh 8 MiB retry and checksum took 0.26 s on disk and 1.61 s on R2. These retry timings start after the failed connection closes. They do not measure Tailscale relaying or reconnection after a network outage.
+
+## Local read caching on HQC1
+
+An A/B test used three fresh JuiceFS mounts on HQC1 with SQLite metadata, a local object store, and a separate disk cache for each mount. The writer copied the same 472 files once. One reader used standard mount settings and the other used the desktop app's **Cache repeated reads** settings. Search checked the same 224 text files and verified all 27 matches.
+
+| Operation | Standard | Cache repeated reads |
+| --- | ---: | ---: |
+| First recursive listing | 136.28 ms | 97.35 ms |
+| Warm recursive listing, median of 20 | 107.08 ms | 12.74 ms |
+| First text search | 73.36 ms | 64.83 ms |
+| Warm text search, median of 20 | 31.22 ms | 13.04 ms |
+| One edit from another mount became readable | 0.52 ms | 345.43 ms |
+
+The repeat results measure a warm working set on this Linux host. This run used local object storage and did not exercise macOS or R2. The edit timings illustrate the consistency trade-off for a short metadata cache. They are single observations, not a latency distribution. Write-behind was disabled on both mounts.

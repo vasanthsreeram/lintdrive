@@ -73,17 +73,32 @@ impl JuiceFs {
         metadata_endpoint: &str,
         mount_point: &Path,
     ) -> Result<Child, JuiceFsError> {
+        self.mount_with_fast_reads(metadata_endpoint, mount_point, false)
+    }
+
+    pub fn mount_with_fast_reads(
+        &self,
+        metadata_endpoint: &str,
+        mount_point: &Path,
+        fast_reads: bool,
+    ) -> Result<Child, JuiceFsError> {
         validate_metadata_endpoint(metadata_endpoint)?;
         prepare_mount_point(mount_point)?;
-        self.command()
-            .arg("mount")
-            .args([
-                "--backup-meta",
-                "0",
-                "--no-usage-report",
-                "--no-syslog",
-                "--hide-internal",
-            ])
+        let mut command = self.command();
+        command.arg("mount").args([
+            "--backup-meta",
+            "0",
+            "--no-usage-report",
+            "--no-syslog",
+            "--hide-internal",
+        ]);
+        if fast_reads {
+            command.arg("--open-cache=1s");
+            if cfg!(target_os = "linux") {
+                command.args(["--readdir-cache", "--skip-dir-mtime=0s"]);
+            }
+        }
+        command
             .arg(metadata_endpoint)
             .arg(mount_point)
             .spawn()

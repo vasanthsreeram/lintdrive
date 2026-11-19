@@ -12,7 +12,7 @@ const POLL_INTERVAL: Duration = Duration::from_millis(350);
 
 pub enum Action {
     Check,
-    Mount(PathBuf),
+    Mount { path: PathBuf, fast_reads: bool },
     Unmount,
     Open,
 }
@@ -92,7 +92,7 @@ impl DriveService {
                 Ok(action) => {
                     let notice = match action {
                         Action::Check => self.check(),
-                        Action::Mount(path) => self.mount(path),
+                        Action::Mount { path, fast_reads } => self.mount(path, fast_reads),
                         Action::Unmount => self.unmount(),
                         Action::Open => self.open(),
                     };
@@ -114,11 +114,14 @@ impl DriveService {
         }
     }
 
-    fn mount(&mut self, mount_point: PathBuf) -> String {
+    fn mount(&mut self, mount_point: PathBuf, fast_reads: bool) -> String {
         let Some(endpoint) = &self.metadata_endpoint else {
             return "Set LINTDRIVE_METADATA_ENDPOINT before launching.".to_owned();
         };
-        match self.juicefs.mount(endpoint, &mount_point) {
+        match self
+            .juicefs
+            .mount_with_fast_reads(endpoint, &mount_point, fast_reads)
+        {
             Ok(child) => {
                 self.drive = Some(ActiveDrive {
                     mount_point,
