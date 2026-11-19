@@ -12,7 +12,7 @@ use tokio_util::io::ReaderStream;
 
 use crate::{ApiError, ApiResult};
 
-const MAX_OBJECT_BYTES: u64 = 512_000_000;
+pub(crate) const MAX_OBJECT_BYTES: u64 = 512_000_000;
 
 #[derive(Deserialize, Serialize)]
 pub struct Store {

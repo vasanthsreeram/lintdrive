@@ -215,18 +215,28 @@ async fn status(
     headers: HeaderMap,
 ) -> ApiResult<Json<serde_json::Value>> {
     let identity = browser_identity(&portal, &headers).await?;
-    let (account_type, storage, quota) = match identity.account_id.as_deref() {
-        Some(id) => (
-            "personal",
-            tenants::store_list(),
-            Some(tenant_storage(&portal)?.quota(id).await?),
+    let (account_type, storage, quota, upload_limit_bytes) = match identity.account_id.as_deref() {
+        Some(id) => {
+            let storage = tenant_storage(&portal)?;
+            (
+                "personal",
+                tenants::store_list(),
+                Some(storage.quota(id).await?),
+                storage.max_upload_bytes(),
+            )
+        }
+        None => (
+            "operator",
+            json!(portal.storage.list()),
+            None,
+            storage::MAX_OBJECT_BYTES,
         ),
-        None => ("operator", json!(portal.storage.list()), None),
     };
     Ok(Json(json!({
         "identity": identity.email,
         "account_type": account_type,
         "quota": quota,
+        "upload_limit_bytes": upload_limit_bytes,
         "preview": matches!(portal.auth, BrowserAuth::Preview),
         "uses_workos": matches!(portal.auth, BrowserAuth::WorkOs(_)),
         "origin": portal.public_origin,

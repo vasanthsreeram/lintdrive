@@ -80,5 +80,20 @@ To connect a service process, append `-- COMMAND ARGUMENTS` instead of opening a
 
 The file endpoints accept new objects by name and serve them back as bytes. They preserve existing objects when a name is reused. Each upload supports up to 512 MB, subject to the ingress request limit. Use the same object sizes, locations, endpoint type, and client when benchmarking portal traffic.
 
+### Personal storage rollout
+
+Verified WorkOS users can create private accounts when personal storage is configured. Each new account receives 20 GB (20,000,000,000 bytes). The account dashboard shows committed files, active upload reservations and available space. An approved device receives access to its account. Existing operator accounts and their device tokens still access their original operator stores.
+
+Provision a dedicated PostgreSQL database owned by the portal's peer-authenticated system service role. Give only this role access to the database through a local Unix socket. The app creates its tables on startup. Provision a dedicated private Cloudflare R2 bucket and register a scoped Keyholder binding for the portal service with the existing provider tooling. The portal checks connectivity to PostgreSQL and R2 before opening its listener.
+
+Use [the personal storage systemd override](deploy/lintdrive-personal-storage.conf) and put only these settings in `/etc/lintdrive/personal-storage.conf`.
+
+- `LINTDRIVE_TENANT_PG_SOCKET` and `LINTDRIVE_TENANT_PG_PORT` identify the local Unix socket directory and PostgreSQL port.
+- `LINTDRIVE_TENANT_PG_DATABASE` and `LINTDRIVE_TENANT_PG_USER` identify the dedicated database and peer role.
+- `LINTDRIVE_TENANT_R2_ENDPOINT` and `LINTDRIVE_TENANT_R2_BUCKET` identify the dedicated R2 account API endpoint and private bucket.
+- `LINTDRIVE_TENANT_MAX_UPLOAD_BYTES` limits a single file transfer. Set it to `100000000` on the hosted site to match its Cloudflare ingress. The total account quota remains 20 GB.
+
+The registered Keyholder runtime provides both AWS environment variables directly to the app. Personal accounts use the website and `lintdrive-connect` portal session. JuiceFS desktop mounts use their existing operator-managed storage and authorization.
+
 See the [storage benchmark](docs/storage-benchmark.md) for measured results and the scope of each test.
 The [Rust and Zig benchmark](docs/wrapper-cache-benchmark.md) covers the desktop wrappers, path caching, and local SSD baselines.

@@ -18,7 +18,7 @@ use url::Url;
 use crate::{
     ApiError, ApiResult,
     connections::random_hex,
-    storage::{expected_upload_size, valid_name},
+    storage::{MAX_OBJECT_BYTES, expected_upload_size, valid_name},
 };
 
 const PERSONAL_STORE: &str = "personal";
@@ -32,6 +32,7 @@ pub struct Tenants {
     db: Pool,
     objects: ObjectStore,
     uploads: Arc<Semaphore>,
+    max_upload_bytes: u64,
 }
 
 #[derive(Clone)]
@@ -167,11 +168,23 @@ impl Tenants {
             .wait_timeout(Some(Duration::from_secs(5)))
             .build()?;
         let objects = ObjectStore::from_env()?;
-        let tenant = Self::start(db, objects).await?;
+        let max_upload_bytes = env::var("LINTDRIVE_TENANT_MAX_UPLOAD_BYTES")
+            .map_or_else(|_| Ok(MAX_OBJECT_BYTES), |size| size.parse::<u64>())?;
+        if !(1..=MAX_OBJECT_BYTES).contains(&max_upload_bytes) {
+            return Err(
+                "Personal storage maximum upload size must be between 1 and 512000000 bytes."
+                    .into(),
+            );
+        }
+        let tenant = Self::start(db, objects, max_upload_bytes).await?;
         Ok(Some(tenant))
     }
 
-    async fn start(db: Pool, objects: ObjectStore) -> Result<Self, Box<dyn Error>> {
+    async fn start(
+        db: Pool,
+        objects: ObjectStore,
+        max_upload_bytes: u64,
+    ) -> Result<Self, Box<dyn Error>> {
         objects.probe().await?;
         db.get()
             .await?
@@ -181,6 +194,7 @@ impl Tenants {
             db,
             objects,
             uploads: Arc::new(Semaphore::new(8)),
+            max_upload_bytes,
         };
         let cleanup = tenant.clone();
         tokio::spawn(async move {
@@ -194,6 +208,10 @@ impl Tenants {
             }
         });
         Ok(tenant)
+    }
+
+    pub fn max_upload_bytes(&self) -> u64 {
+        self.max_upload_bytes
     }
 
     pub async fn provision(
@@ -374,6 +392,12 @@ impl Tenants {
     ) -> ApiResult<StatusCode> {
         checked_name(name)?;
         let size = expected_upload_size(headers)?;
+        if size > self.max_upload_bytes {
+            return Err(ApiError::new(
+                StatusCode::PAYLOAD_TOO_LARGE,
+                "object_too_large",
+            ));
+        }
         let _permit = self
             .uploads
             .try_acquire()
