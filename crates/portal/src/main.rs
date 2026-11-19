@@ -157,13 +157,34 @@ fn app(state: Arc<Portal>) -> Router {
                 .put(write_personal_object)
                 .delete(delete_personal_object),
         )
+        .route("/manage/api/uploads", post(start_personal_upload))
+        .route(
+            "/manage/api/uploads/{upload}",
+            axum::routing::delete(abort_personal_upload),
+        )
+        .route(
+            "/manage/api/uploads/{upload}/complete",
+            post(complete_personal_upload),
+        )
+        .route("/api/uploads/{store}", post(start_upload))
+        .route(
+            "/api/uploads/{store}/{upload}",
+            axum::routing::delete(abort_upload),
+        )
+        .route(
+            "/api/uploads/{store}/{upload}/complete",
+            post(complete_upload),
+        )
         .route("/api/storage", get(list_storage))
         .route(
             "/api/storage/{store}/{name}",
             get(read_object).put(write_object),
         )
         .layer(DefaultBodyLimit::max(4096))
-        .layer(middleware::from_fn(security_headers))
+        .layer(middleware::from_fn_with_state(
+            state.clone(),
+            security_headers,
+        ))
         .with_state(state)
 }
 
@@ -219,28 +240,32 @@ async fn status(
     headers: HeaderMap,
 ) -> ApiResult<Json<serde_json::Value>> {
     let identity = browser_identity(&portal, &headers).await?;
-    let (account_type, storage, quota, upload_limit_bytes) = match identity.account_id.as_deref() {
-        Some(id) => {
-            let storage = tenant_storage(&portal)?;
-            (
-                "personal",
-                tenants::store_list(),
-                Some(storage.quota(id).await?),
-                storage.max_upload_bytes(),
-            )
-        }
-        None => (
-            "operator",
-            json!(portal.storage.list()),
-            None,
-            storage::MAX_OBJECT_BYTES,
-        ),
-    };
+    let (account_type, storage, quota, upload_limit_bytes, single_upload_bytes) =
+        match identity.account_id.as_deref() {
+            Some(id) => {
+                let storage = tenant_storage(&portal)?;
+                (
+                    "personal",
+                    tenants::store_list(),
+                    Some(storage.quota(id).await?),
+                    storage.max_file_bytes(),
+                    storage.max_upload_bytes(),
+                )
+            }
+            None => (
+                "operator",
+                json!(portal.storage.list()),
+                None,
+                storage::MAX_OBJECT_BYTES,
+                storage::MAX_OBJECT_BYTES,
+            ),
+        };
     Ok(Json(json!({
         "identity": identity.email,
         "account_type": account_type,
         "quota": quota,
         "upload_limit_bytes": upload_limit_bytes,
+        "single_upload_bytes": single_upload_bytes,
         "preview": matches!(portal.auth, BrowserAuth::Preview),
         "uses_workos": matches!(portal.auth, BrowserAuth::WorkOs(_)),
         "origin": portal.public_origin,
@@ -411,6 +436,94 @@ async fn write_object(
     }
 }
 
+/// Direct uploads exist only for personal accounts, whose files live in the bucket.
+fn device_account(portal: &Portal, headers: &HeaderMap, store: &str) -> ApiResult<String> {
+    let id = service(portal, headers)?.account_id.ok_or(ApiError::new(
+        StatusCode::NOT_FOUND,
+        "direct_upload_unavailable",
+    ))?;
+    tenants::personal_storage(store)?;
+    Ok(id)
+}
+
+fn upload_id(upload: &str) -> ApiResult<&str> {
+    if valid_token(upload) {
+        Ok(upload)
+    } else {
+        Err(ApiError::new(StatusCode::NOT_FOUND, "upload_not_found"))
+    }
+}
+
+async fn start_upload(
+    State(portal): PortalState,
+    headers: HeaderMap,
+    Path(store): Path<String>,
+    Json(request): Json<tenants::UploadRequest>,
+) -> ApiResult<Json<tenants::DirectUpload>> {
+    let id = device_account(&portal, &headers, &store)?;
+    Ok(Json(
+        tenant_storage(&portal)?.start_upload(&id, &request).await?,
+    ))
+}
+
+async fn complete_upload(
+    State(portal): PortalState,
+    headers: HeaderMap,
+    Path((store, upload)): Path<(String, String)>,
+) -> ApiResult<StatusCode> {
+    let id = device_account(&portal, &headers, &store)?;
+    tenant_storage(&portal)?
+        .complete_upload(&id, upload_id(&upload)?)
+        .await
+}
+
+async fn abort_upload(
+    State(portal): PortalState,
+    headers: HeaderMap,
+    Path((store, upload)): Path<(String, String)>,
+) -> ApiResult<StatusCode> {
+    let id = device_account(&portal, &headers, &store)?;
+    tenant_storage(&portal)?
+        .abort_upload(&id, upload_id(&upload)?)
+        .await
+}
+
+async fn start_personal_upload(
+    State(portal): PortalState,
+    headers: HeaderMap,
+    Json(request): Json<tenants::UploadRequest>,
+) -> ApiResult<Json<tenants::DirectUpload>> {
+    check_origin(&portal, &headers)?;
+    let id = personal_account(&portal, &headers).await?;
+    Ok(Json(
+        tenant_storage(&portal)?.start_upload(&id, &request).await?,
+    ))
+}
+
+async fn complete_personal_upload(
+    State(portal): PortalState,
+    headers: HeaderMap,
+    Path(upload): Path<String>,
+) -> ApiResult<StatusCode> {
+    check_origin(&portal, &headers)?;
+    let id = personal_account(&portal, &headers).await?;
+    tenant_storage(&portal)?
+        .complete_upload(&id, upload_id(&upload)?)
+        .await
+}
+
+async fn abort_personal_upload(
+    State(portal): PortalState,
+    headers: HeaderMap,
+    Path(upload): Path<String>,
+) -> ApiResult<StatusCode> {
+    check_origin(&portal, &headers)?;
+    let id = personal_account(&portal, &headers).await?;
+    tenant_storage(&portal)?
+        .abort_upload(&id, upload_id(&upload)?)
+        .await
+}
+
 #[derive(Deserialize)]
 struct ObjectListQuery {
     #[serde(default)]
@@ -548,7 +661,11 @@ fn check_origin(portal: &Portal, headers: &HeaderMap) -> ApiResult<()> {
     Ok(())
 }
 
-async fn security_headers(request: axum::extract::Request, next: Next) -> Response {
+async fn security_headers(
+    State(portal): PortalState,
+    request: axum::extract::Request,
+    next: Next,
+) -> Response {
     let mut response = next.run(request).await;
     let headers = response.headers_mut();
     headers
@@ -567,8 +684,16 @@ async fn security_headers(request: axum::extract::Request, next: Next) -> Respon
         header::STRICT_TRANSPORT_SECURITY,
         HeaderValue::from_static("max-age=31536000"),
     );
-    headers.insert(header::CONTENT_SECURITY_POLICY, HeaderValue::from_static(
-        "default-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'"
-    ));
+    const POLICY: &str = "default-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'";
+    // Browsers send the parts of a large file straight to the bucket.
+    let policy = portal
+        .tenants
+        .as_ref()
+        .and_then(Tenants::direct_upload_origin)
+        .and_then(|bucket| {
+            HeaderValue::from_str(&format!("{POLICY}; connect-src 'self' {bucket}")).ok()
+        })
+        .unwrap_or(HeaderValue::from_static(POLICY));
+    headers.insert(header::CONTENT_SECURITY_POLICY, policy);
     response
 }

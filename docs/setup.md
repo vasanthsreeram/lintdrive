@@ -91,6 +91,25 @@ Use [the personal storage systemd override](../deploy/lintdrive-personal-storage
 - `LINTDRIVE_TENANT_PG_SOCKET` and `LINTDRIVE_TENANT_PG_PORT` identify the local Unix socket directory and PostgreSQL port.
 - `LINTDRIVE_TENANT_PG_DATABASE` and `LINTDRIVE_TENANT_PG_USER` identify the dedicated database and peer role.
 - `LINTDRIVE_TENANT_R2_ENDPOINT` and `LINTDRIVE_TENANT_R2_BUCKET` identify the dedicated R2 account API endpoint and private bucket.
-- `LINTDRIVE_TENANT_MAX_UPLOAD_BYTES` limits a single file transfer. Set it to `100000000` on the hosted site to match its Cloudflare ingress. The total account quota remains 20 GB.
+- `LINTDRIVE_TENANT_MAX_UPLOAD_BYTES` limits a file sent through the portal in one request. Set it to `100000000` on the hosted site to match its Cloudflare ingress. The total account quota remains 20 GB.
+- `LINTDRIVE_TENANT_MAX_FILE_BYTES` turns on direct uploads and sets the largest file an account may store, up to 67,108,864,000 bytes. The hosted site uses `10000000000` (10 GB). Leave it unset to keep every upload inside one request.
+
+#### Direct uploads
+
+A file larger than one request goes straight from the browser or `lintdrive-connect` to the bucket in 64 MiB parts, so it never passes through the portal host or its ingress limit.
+
+1. The client states the file's name and size. The portal reserves that size against the account's quota and refuses a file that is too large or does not fit. No link exists until the reservation succeeds.
+2. The portal returns one signed link per part. Each link accepts exactly its share of the declared size, and the bucket refuses a body of any other length.
+3. The client asks the portal to finish. The portal lists what the bucket holds, publishes the file only if every part is present at its expected size, and discards the upload otherwise.
+
+A reservation lasts 24 hours and an account may have 16 uploads in progress. Starting the same name again replaces an upload the client abandoned.
+
+Browsers need permission to send parts to the bucket. Add one CORS rule to it that allows `PUT` from the portal's origin:
+
+```json
+[{"allowed": {"origins": ["https://drive.lintlabs.org"], "methods": ["PUT"], "headers": ["content-type"]}, "maxAgeSeconds": 3600}]
+```
+
+The CLI needs no bucket rule. A portal or store without direct uploads answers `404` and the CLI sends the file in one request instead.
 
 The registered Keyholder runtime provides both AWS environment variables directly to the app. Personal accounts use the website and `lintdrive-connect` portal session. JuiceFS desktop mounts use their existing operator-managed storage and authorization.

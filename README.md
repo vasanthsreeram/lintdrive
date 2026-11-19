@@ -16,7 +16,7 @@
 
 | Way in | What it does | Limits |
 | --- | --- | --- |
-| **Browser** | Upload, download and delete files in a private account. | 20 GB free, 100 MB per upload |
+| **Browser** | Upload, download and delete files in a private account. | 20 GB free, up to 10 GB per file |
 | **Paired terminal** | `lintdrive-connect` moves files after you approve the device in the browser. | Sessions last up to 24 hours and can be revoked |
 | **Agent over MCP** | `lintdrive-mcp` lets an MCP client list and read one folder you choose. | Read-only, 200 names per listing, 128 KiB per file |
 | **Desktop mount** | The desktop app mounts a shared volume as an ordinary folder on macOS, Windows and Linux. | Runs on storage you host |

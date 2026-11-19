@@ -11,13 +11,16 @@ use futures_util::StreamExt;
 use reqwest::{Client, StatusCode, header};
 use serde::Deserialize;
 use serde_json::json;
-use tokio::io::AsyncWriteExt;
+use tokio::io::{AsyncReadExt, AsyncSeekExt, AsyncWriteExt};
 use tokio_util::io::ReaderStream;
 use url::Url;
 
 const ORIGIN: &str = "LINTDRIVE_PORTAL_URL";
 const TOKEN: &str = "LINTDRIVE_SESSION_TOKEN";
 const DEFAULT_PORTAL: &str = "https://drive.lintlabs.org";
+/// Larger files are sent straight to storage in parts when the portal offers it.
+const SINGLE_REQUEST_BYTES: u64 = 64 * 1024 * 1024;
+const PART_ATTEMPTS: u32 = 4;
 
 #[derive(Deserialize)]
 struct DeviceChallenge {
@@ -31,6 +34,13 @@ struct DeviceChallenge {
 #[derive(Deserialize)]
 struct Session {
     access_token: String,
+}
+
+#[derive(Deserialize)]
+struct DirectUpload {
+    id: String,
+    part_bytes: u64,
+    parts: Vec<String>,
 }
 
 #[tokio::main]
@@ -105,17 +115,22 @@ async fn main() -> Result<(), Box<dyn Error>> {
         }
         Some("put") if args.len() == 4 => {
             let (origin, token) = session()?;
-            let url = object_url(origin, text(&args[1])?, text(&args[2])?)?;
-            let file = tokio::fs::File::open(Path::new(&args[3])).await?;
+            let (store, name) = (text(&args[1])?, text(&args[2])?);
+            let source = Path::new(&args[3]);
+            let file = tokio::fs::File::open(source).await?;
             let size = file.metadata().await?.len();
-            http.put(url)
-                .bearer_auth(token)
-                .header(header::CONTENT_LENGTH, size)
-                .header(header::CONTENT_TYPE, "application/octet-stream")
-                .body(reqwest::Body::wrap_stream(ReaderStream::new(file)))
-                .send()
-                .await?
-                .error_for_status()?;
+            if size <= SINGLE_REQUEST_BYTES
+                || !put_in_parts(&http, &origin, &token, store, name, source, size).await?
+            {
+                http.put(object_url(origin, store, name)?)
+                    .bearer_auth(token)
+                    .header(header::CONTENT_LENGTH, size)
+                    .header(header::CONTENT_TYPE, "application/octet-stream")
+                    .body(reqwest::Body::wrap_stream(ReaderStream::new(file)))
+                    .send()
+                    .await?
+                    .error_for_status()?;
+            }
             println!("Stored {size} bytes.");
         }
         Some("get") if args.len() == 4 => {
@@ -227,6 +242,126 @@ fn object_url(mut origin: Url, store: &str, name: &str) -> Result<Url, Box<dyn E
         .clear()
         .extend(["api", "storage", store, name]);
     Ok(origin)
+}
+
+fn upload_url(origin: &Url, store: &str, rest: &[&str]) -> Result<Url, Box<dyn Error>> {
+    let mut url = origin.clone();
+    url.path_segments_mut()
+        .map_err(|_| "Invalid portal origin.")?
+        .clear()
+        .extend(["api", "uploads", store])
+        .extend(rest);
+    Ok(url)
+}
+
+/// Sends a large file straight to storage. The portal reserves the space first and
+/// checks what arrived before the file appears. Returns `false` when the portal or
+/// the store only takes single-request uploads.
+async fn put_in_parts(
+    http: &Client,
+    origin: &Url,
+    token: &str,
+    store: &str,
+    name: &str,
+    source: &Path,
+    size: u64,
+) -> Result<bool, Box<dyn Error>> {
+    let started = http
+        .post(upload_url(origin, store, &[])?)
+        .bearer_auth(token)
+        .json(&json!({ "name": name, "size_bytes": size }))
+        .send()
+        .await?;
+    if started.status() == StatusCode::NOT_FOUND {
+        return Ok(false);
+    }
+    let upload: DirectUpload = started.error_for_status()?.json().await?;
+    let finished = async {
+        let parts = upload
+            .parts
+            .iter()
+            .map(|part| Url::parse(part))
+            .collect::<Result<Vec<_>, _>>()?;
+        if upload.part_bytes == 0
+            || parts.len() as u64 != size.div_ceil(upload.part_bytes)
+            || parts.iter().any(|part| part.scheme() != "https")
+        {
+            return Err("The portal returned an unusable upload plan.".into());
+        }
+        let mut sending =
+            futures_util::stream::iter(parts.iter().zip(0_u64..).map(|(part, index)| {
+                let offset = index * upload.part_bytes;
+                send_part(
+                    http,
+                    part,
+                    source,
+                    offset,
+                    upload.part_bytes.min(size - offset),
+                )
+            }))
+            .buffer_unordered(4);
+        while let Some(sent) = sending.next().await {
+            sent?;
+        }
+        http.post(upload_url(origin, store, &[&upload.id, "complete"])?)
+            .bearer_auth(token)
+            .send()
+            .await?
+            .error_for_status()?;
+        Ok::<_, Box<dyn Error>>(())
+    }
+    .await;
+    if finished.is_err() {
+        // Release the reserved space now instead of when the upload expires.
+        let _ = http
+            .delete(upload_url(origin, store, &[&upload.id])?)
+            .timeout(Duration::from_secs(8))
+            .bearer_auth(token)
+            .send()
+            .await;
+    }
+    finished.map(|()| true)
+}
+
+async fn send_part(
+    http: &Client,
+    part: &Url,
+    source: &Path,
+    offset: u64,
+    length: u64,
+) -> Result<(), Box<dyn Error>> {
+    let mut attempt = 1;
+    loop {
+        let mut file = tokio::fs::File::open(source).await?;
+        file.seek(std::io::SeekFrom::Start(offset)).await?;
+        // The link carries its own authorization and accepts exactly `length` bytes.
+        let sent = http
+            .put(part.clone())
+            .header(header::CONTENT_LENGTH, length)
+            .body(reqwest::Body::wrap_stream(ReaderStream::new(
+                file.take(length),
+            )))
+            .send()
+            .await;
+        let retry = match &sent {
+            Ok(response) if response.status().is_success() => return Ok(()),
+            Ok(response) => {
+                response.status().is_server_error()
+                    || response.status() == StatusCode::TOO_MANY_REQUESTS
+            }
+            Err(_) => true,
+        };
+        if !retry || attempt == PART_ATTEMPTS {
+            return Err(match sent {
+                Ok(response) => {
+                    format!("Storage refused the upload ({}).", response.status()).into()
+                }
+                Err(error) => error.without_url().into(),
+            });
+        }
+        tokio::time::sleep(Duration::from_secs(1 << attempt)).await;
+        attempt += 1;
+    }
 }
 
 fn text(value: &OsString) -> Result<&str, Box<dyn Error>> {

@@ -19,3 +19,8 @@ CREATE UNIQUE INDEX IF NOT EXISTS lintdrive_objects_active_name
 
 CREATE INDEX IF NOT EXISTS lintdrive_objects_cleanup
     ON lintdrive_objects (expires_at) WHERE state <> 'ready';
+
+-- A direct upload is sent to the bucket in parts of part_bytes each. Its
+-- multipart upload_id is recorded once the bucket has accepted the upload.
+ALTER TABLE lintdrive_objects ADD COLUMN IF NOT EXISTS upload_id text;
+ALTER TABLE lintdrive_objects ADD COLUMN IF NOT EXISTS part_bytes bigint CHECK (part_bytes > 0);

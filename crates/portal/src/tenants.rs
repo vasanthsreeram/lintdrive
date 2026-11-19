@@ -8,8 +8,11 @@ use axum::{
 use deadpool_postgres::{Manager, Pool, Runtime};
 use futures_util::StreamExt;
 use reqwest::redirect::Policy;
-use rusty_s3::{Bucket, Credentials, S3Action, UrlStyle};
-use serde::Serialize;
+use rusty_s3::{
+    Bucket, Credentials, S3Action, UrlStyle,
+    actions::{CreateMultipartUpload, ListParts, PartsContent},
+};
+use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use tokio::sync::Semaphore;
 use tokio_postgres::{Config, NoTls, Row};
@@ -26,6 +29,15 @@ const PAGE_SIZE: i64 = 100;
 const UPLOAD_TIMEOUT: Duration = Duration::from_secs(600);
 const READ_TIMEOUT: Duration = Duration::from_secs(600);
 const CLEANUP_TIMEOUT: Duration = Duration::from_secs(10);
+const PROXIED_UPLOAD_LIFETIME: Duration = Duration::from_secs(15 * 60);
+/// A direct upload keeps its reservation, and its part links stay valid, for this long.
+const DIRECT_UPLOAD_LIFETIME: Duration = Duration::from_secs(24 * 60 * 60);
+/// R2 requires equal parts of at least 5 MiB, except for the last one.
+const DIRECT_PART_BYTES: u64 = 64 * 1024 * 1024;
+/// One page of a parts listing, so a completed upload is always checked in full.
+const DIRECT_MAX_PARTS: u64 = 1000;
+/// Direct uploads one account may have in progress at once.
+const DIRECT_UPLOADS_PER_ACCOUNT: i64 = 16;
 
 #[derive(Clone)]
 pub struct Tenants {
@@ -33,6 +45,14 @@ pub struct Tenants {
     objects: ObjectStore,
     uploads: Arc<Semaphore>,
     max_upload_bytes: u64,
+    direct: Option<Direct>,
+}
+
+/// Limits for files a client sends straight to the bucket in parts.
+#[derive(Clone, Copy)]
+struct Direct {
+    max_file_bytes: u64,
+    part_bytes: u64,
 }
 
 #[derive(Clone)]
@@ -40,6 +60,21 @@ struct ObjectStore {
     http: reqwest::Client,
     bucket: Arc<Bucket>,
     credentials: Arc<Credentials>,
+}
+
+#[derive(Deserialize)]
+pub struct UploadRequest {
+    name: String,
+    size_bytes: u64,
+}
+
+/// What a client needs to send a file straight to the bucket: one link per part,
+/// in order, each accepting exactly its share of the declared size.
+#[derive(Serialize)]
+pub struct DirectUpload {
+    id: String,
+    part_bytes: u64,
+    parts: Vec<String>,
 }
 
 #[derive(Serialize)]
@@ -100,6 +135,10 @@ fn unavailable() -> ApiError {
 
 fn quota_exceeded() -> ApiError {
     ApiError::new(StatusCode::INSUFFICIENT_STORAGE, "quota_exceeded")
+}
+
+fn upload_not_found() -> ApiError {
+    ApiError::new(StatusCode::NOT_FOUND, "upload_not_found")
 }
 
 fn object_not_found() -> ApiError {
@@ -187,7 +226,23 @@ impl Tenants {
                     .into(),
             );
         }
-        let tenant = Self::start(db, objects, max_upload_bytes).await?;
+        let direct = match env::var("LINTDRIVE_TENANT_MAX_FILE_BYTES") {
+            Ok(size) => {
+                let max_file_bytes = size.parse::<u64>()?;
+                if !(1..=DIRECT_PART_BYTES * DIRECT_MAX_PARTS).contains(&max_file_bytes) {
+                    return Err(
+                        "Personal storage maximum file size must be between 1 and 67108864000 bytes."
+                            .into(),
+                    );
+                }
+                Some(Direct {
+                    max_file_bytes,
+                    part_bytes: DIRECT_PART_BYTES,
+                })
+            }
+            Err(_) => None,
+        };
+        let tenant = Self::start(db, objects, max_upload_bytes, direct).await?;
         Ok(Some(tenant))
     }
 
@@ -195,6 +250,7 @@ impl Tenants {
         db: Pool,
         objects: ObjectStore,
         max_upload_bytes: u64,
+        direct: Option<Direct>,
     ) -> Result<Self, Box<dyn Error>> {
         objects.probe().await?;
         db.get()
@@ -206,6 +262,7 @@ impl Tenants {
             objects,
             uploads: Arc::new(Semaphore::new(8)),
             max_upload_bytes,
+            direct,
         };
         let cleanup = tenant.clone();
         tokio::spawn(async move {
@@ -221,8 +278,36 @@ impl Tenants {
         Ok(tenant)
     }
 
+    /// The largest file one request through the portal may carry.
     pub fn max_upload_bytes(&self) -> u64 {
         self.max_upload_bytes
+    }
+
+    /// The largest file an account may store, by either upload route.
+    pub fn max_file_bytes(&self) -> u64 {
+        self.direct.map_or(self.max_upload_bytes, |direct| {
+            direct.max_file_bytes.max(self.max_upload_bytes)
+        })
+    }
+
+    /// The bucket origin browsers send parts to, when direct uploads are on.
+    pub fn direct_upload_origin(&self) -> Option<String> {
+        self.direct.map(|_| {
+            self.objects
+                .bucket
+                .base_url()
+                .origin()
+                .ascii_serialization()
+        })
+    }
+
+    #[cfg(test)]
+    pub fn with_direct_uploads(mut self, max_file_bytes: u64, part_bytes: u64) -> Self {
+        self.direct = Some(Direct {
+            max_file_bytes,
+            part_bytes,
+        });
+        self
     }
 
     pub async fn provision(
@@ -347,7 +432,19 @@ impl Tenants {
             .into_response())
     }
 
-    async fn reserve(&self, id: &str, name: &str, bytes: i64) -> ApiResult<PendingUpload> {
+    async fn reserve(
+        &self,
+        id: &str,
+        name: &str,
+        bytes: i64,
+        part_bytes: Option<i64>,
+    ) -> ApiResult<PendingUpload> {
+        let lifetime = if part_bytes.is_some() {
+            DIRECT_UPLOAD_LIFETIME
+        } else {
+            PROXIED_UPLOAD_LIFETIME
+        }
+        .as_secs_f64();
         let mut client = self.db.get().await.map_err(|_| unavailable())?;
         let tx = client.transaction().await.map_err(|_| unavailable())?;
         // Serialize reservations for one account while allowing other accounts to proceed.
@@ -360,9 +457,20 @@ impl Tenants {
             .map_err(|_| unavailable())?
             .ok_or_else(unavailable)?
             .get(0);
+        // No request keeps a direct upload alive, so a new upload of the same name
+        // replaces one the client walked away from.
+        tx.execute(
+            "UPDATE lintdrive_objects SET state = 'deleting', expires_at = now()
+             WHERE account_id = $1 AND name = $2 AND state = 'uploading'
+               AND part_bytes IS NOT NULL",
+            &[&id, &name],
+        )
+        .await
+        .map_err(|_| unavailable())?;
         let row = tx
             .query_one(
-                "SELECT COALESCE(SUM(size_bytes), 0)::bigint, COUNT(*) FILTER (WHERE name = $2)
+                "SELECT COALESCE(SUM(size_bytes), 0)::bigint, COUNT(*) FILTER (WHERE name = $2),
+                    COUNT(*) FILTER (WHERE state = 'uploading' AND part_bytes IS NOT NULL)
              FROM lintdrive_objects WHERE account_id = $1 AND
              (state = 'ready' OR (state = 'uploading' AND expires_at > now()))",
                 &[&id, &name],
@@ -373,16 +481,26 @@ impl Tenants {
         if row.get::<_, i64>(1) != 0 {
             return Err(ApiError::new(StatusCode::CONFLICT, "object_exists"));
         }
+        if part_bytes.is_some() && row.get::<_, i64>(2) >= DIRECT_UPLOADS_PER_ACCOUNT {
+            return Err(ApiError::new(
+                StatusCode::TOO_MANY_REQUESTS,
+                "too_many_uploads",
+            ));
+        }
         if bytes > limit.saturating_sub(occupied) {
             return Err(quota_exceeded());
         }
         let blob_id = random_hex::<32>();
-        let inserted = tx.execute(
-            "INSERT INTO lintdrive_objects (account_id, name, blob_id, size_bytes, state, expires_at)
-             VALUES ($1, $2, $3, $4, 'uploading', now() + INTERVAL '15 minutes')
+        let inserted = tx
+            .execute(
+                "INSERT INTO lintdrive_objects
+               (account_id, name, blob_id, size_bytes, state, expires_at, part_bytes)
+             VALUES ($1, $2, $3, $4, 'uploading', now() + make_interval(secs => $5), $6)
              ON CONFLICT DO NOTHING",
-            &[&id, &name, &blob_id, &bytes],
-        ).await.map_err(|_| unavailable())?;
+                &[&id, &name, &blob_id, &bytes, &lifetime, &part_bytes],
+            )
+            .await
+            .map_err(|_| unavailable())?;
         if inserted != 1 {
             return Err(ApiError::new(StatusCode::CONFLICT, "object_exists"));
         }
@@ -413,7 +531,7 @@ impl Tenants {
             .uploads
             .try_acquire()
             .map_err(|_| ApiError::new(StatusCode::TOO_MANY_REQUESTS, "uploads_busy"))?;
-        let mut pending = self.reserve(id, name, size as i64).await?;
+        let mut pending = self.reserve(id, name, size as i64, None).await?;
         self.objects
             .put(&object_key(id, &pending.blob_id), size, body)
             .await?;
@@ -434,6 +552,162 @@ impl Tenants {
         }
         pending.active = false;
         Ok(StatusCode::CREATED)
+    }
+
+    /// Reserves the declared size against the account's quota, then hands out one
+    /// link per part. Nothing is stored unless the reservation succeeds.
+    pub async fn start_upload(&self, id: &str, request: &UploadRequest) -> ApiResult<DirectUpload> {
+        let direct = self.direct.ok_or(ApiError::new(
+            StatusCode::NOT_FOUND,
+            "direct_upload_unavailable",
+        ))?;
+        checked_name(&request.name)?;
+        let size = request.size_bytes;
+        if size == 0 {
+            return Err(ApiError::new(StatusCode::BAD_REQUEST, "empty_upload"));
+        }
+        if size > direct.max_file_bytes {
+            return Err(ApiError::new(
+                StatusCode::PAYLOAD_TOO_LARGE,
+                "object_too_large",
+            ));
+        }
+        let mut pending = self
+            .reserve(
+                id,
+                &request.name,
+                size as i64,
+                Some(direct.part_bytes as i64),
+            )
+            .await?;
+        let key = object_key(id, &pending.blob_id);
+        let upload_id = self.objects.create_upload(&key).await?;
+        let recorded = self
+            .db
+            .get()
+            .await
+            .map_err(|_| unavailable())?
+            .execute(
+                "UPDATE lintdrive_objects SET upload_id = $2
+                 WHERE blob_id = $1 AND state = 'uploading'",
+                &[&pending.blob_id, &upload_id],
+            )
+            .await;
+        if !matches!(recorded, Ok(1)) {
+            // The row never learned its upload, so cleanup could not abort it.
+            let _ = self.objects.abort_upload(&key, &upload_id).await;
+            return Err(unavailable());
+        }
+        pending.active = false;
+        let parts = part_sizes(size, direct.part_bytes)
+            .zip(1_u16..)
+            .map(|(bytes, number)| self.objects.part_url(&key, &upload_id, number, bytes))
+            .collect();
+        Ok(DirectUpload {
+            id: pending.blob_id.clone(),
+            part_bytes: direct.part_bytes,
+            parts,
+        })
+    }
+
+    /// Publishes a direct upload only if the bucket holds exactly the bytes that
+    /// were reserved. Anything else is discarded.
+    pub async fn complete_upload(&self, id: &str, upload: &str) -> ApiResult<StatusCode> {
+        let row = self
+            .db
+            .get()
+            .await
+            .map_err(|_| unavailable())?
+            .query_opt(
+                "SELECT size_bytes, part_bytes, upload_id FROM lintdrive_objects
+                 WHERE account_id = $1 AND blob_id = $2 AND state = 'uploading'
+                   AND expires_at > now() AND upload_id IS NOT NULL",
+                &[&id, &upload],
+            )
+            .await
+            .map_err(|_| unavailable())?
+            .ok_or_else(upload_not_found)?;
+        let size = row.get::<_, i64>(0) as u64;
+        let part_bytes = row.get::<_, i64>(1) as u64;
+        let upload_id: String = row.get(2);
+        let key = object_key(id, upload);
+        // A missing listing means an earlier attempt already assembled the object.
+        if let Some(parts) = self.objects.parts(&key, &upload_id).await? {
+            if !parts
+                .iter()
+                .map(|part| (part.number, part.size))
+                .eq(part_sizes(size, part_bytes)
+                    .zip(1_u16..)
+                    .map(|(bytes, number)| (number, bytes)))
+            {
+                self.discard(upload).await?;
+                return Err(ApiError::new(StatusCode::BAD_REQUEST, "upload_mismatch"));
+            }
+            self.objects
+                .complete_upload(
+                    &key,
+                    &upload_id,
+                    parts.iter().map(|part| part.etag.as_str()),
+                )
+                .await?;
+        }
+        if self.objects.size(&key).await? != Some(size) {
+            self.discard(upload).await?;
+            return Err(ApiError::new(StatusCode::BAD_REQUEST, "upload_mismatch"));
+        }
+        let updated = self
+            .db
+            .get()
+            .await
+            .map_err(|_| unavailable())?
+            .execute(
+                "UPDATE lintdrive_objects SET state = 'ready', expires_at = NULL
+                 WHERE blob_id = $1 AND state = 'uploading' AND expires_at > now()",
+                &[&upload],
+            )
+            .await
+            .map_err(|_| unavailable())?;
+        if updated != 1 {
+            // The upload was canceled meanwhile and cleanup may already have run.
+            let _ = self.objects.delete(&key).await;
+            return Err(upload_not_found());
+        }
+        Ok(StatusCode::CREATED)
+    }
+
+    pub async fn abort_upload(&self, id: &str, upload: &str) -> ApiResult<StatusCode> {
+        let updated = self
+            .db
+            .get()
+            .await
+            .map_err(|_| unavailable())?
+            .execute(
+                "UPDATE lintdrive_objects SET state = 'deleting', expires_at = now()
+                 WHERE account_id = $1 AND blob_id = $2 AND state = 'uploading'
+                   AND part_bytes IS NOT NULL",
+                &[&id, &upload],
+            )
+            .await
+            .map_err(|_| unavailable())?;
+        if updated != 1 {
+            return Err(upload_not_found());
+        }
+        Ok(StatusCode::NO_CONTENT)
+    }
+
+    async fn discard(&self, upload: &str) -> ApiResult<()> {
+        self.db
+            .get()
+            .await
+            .map_err(|_| unavailable())?
+            .execute(
+                "UPDATE lintdrive_objects SET state = 'deleting', expires_at = now()
+                 WHERE blob_id = $1 AND state = 'uploading'",
+                &[&upload],
+            )
+            .await
+            .map_err(|_| unavailable())?;
+        Ok(())
     }
 
     pub async fn delete(&self, id: &str, name: &str) -> ApiResult<StatusCode> {
@@ -467,7 +741,8 @@ impl Tenants {
                ORDER BY expires_at LIMIT 32 FOR UPDATE SKIP LOCKED
              )
              UPDATE lintdrive_objects o SET state = 'deleting', expires_at = now() + INTERVAL '2 minutes'
-             FROM due WHERE o.blob_id = due.blob_id RETURNING o.account_id, o.blob_id",
+             FROM due WHERE o.blob_id = due.blob_id
+             RETURNING o.account_id, o.blob_id, o.upload_id",
             &[],
         ).await.map_err(|_| unavailable())?;
         drop(client);
@@ -475,12 +750,13 @@ impl Tenants {
         for row in rows {
             let id: String = row.get(0);
             let blob_id: String = row.get(1);
-            if self
-                .objects
-                .delete(&object_key(&id, &blob_id))
-                .await
-                .is_ok()
-            {
+            let upload_id: Option<String> = row.get(2);
+            let key = object_key(&id, &blob_id);
+            let aborted = match &upload_id {
+                Some(upload_id) => self.objects.abort_upload(&key, upload_id).await.is_ok(),
+                None => true,
+            };
+            if aborted && self.objects.delete(&key).await.is_ok() {
                 self.db
                     .get()
                     .await
@@ -516,6 +792,11 @@ fn quota_row(row: &Row) -> Quota {
 
 fn object_key(id: &str, blob: &str) -> String {
     format!("personal/{id}/{blob}")
+}
+
+/// The size of each part of a direct upload, in order.
+fn part_sizes(size: u64, part_bytes: u64) -> impl Iterator<Item = u64> {
+    (0..size.div_ceil(part_bytes)).map(move |index| part_bytes.min(size - index * part_bytes))
 }
 
 impl ObjectStore {
@@ -634,6 +915,136 @@ impl ObjectStore {
         Ok(())
     }
 
+    async fn create_upload(&self, key: &str) -> ApiResult<String> {
+        let url = self
+            .bucket
+            .create_multipart_upload(Some(&self.credentials), key)
+            .sign(CLEANUP_TIMEOUT);
+        let body = self
+            .http
+            .post(url)
+            .timeout(CLEANUP_TIMEOUT)
+            .header(header::CONTENT_TYPE, "application/octet-stream")
+            .send()
+            .await
+            .and_then(reqwest::Response::error_for_status)
+            .map_err(|_| unavailable())?
+            .text()
+            .await
+            .map_err(|_| unavailable())?;
+        Ok(CreateMultipartUpload::parse_response(&body)
+            .map_err(|_| unavailable())?
+            .upload_id()
+            .to_owned())
+    }
+
+    /// A link that accepts one part of exactly `bytes` bytes. The length is part
+    /// of the signature, so the bucket refuses a body of any other size.
+    fn part_url(&self, key: &str, upload_id: &str, number: u16, bytes: u64) -> String {
+        let mut part = self
+            .bucket
+            .upload_part(Some(&self.credentials), key, number, upload_id);
+        part.headers_mut()
+            .insert("content-length", bytes.to_string());
+        part.sign(DIRECT_UPLOAD_LIFETIME).into()
+    }
+
+    /// The parts the bucket holds for an upload, or `None` once it is gone.
+    async fn parts(&self, key: &str, upload_id: &str) -> ApiResult<Option<Vec<PartsContent>>> {
+        let mut list = self
+            .bucket
+            .list_parts(Some(&self.credentials), key, upload_id);
+        list.set_max_parts(DIRECT_MAX_PARTS as u16);
+        let response = self
+            .http
+            .get(list.sign(CLEANUP_TIMEOUT))
+            .timeout(CLEANUP_TIMEOUT)
+            .send()
+            .await
+            .map_err(|_| unavailable())?;
+        if response.status() == StatusCode::NOT_FOUND {
+            return Ok(None);
+        }
+        let body = response
+            .error_for_status()
+            .map_err(|_| unavailable())?
+            .text()
+            .await
+            .map_err(|_| unavailable())?;
+        let listed = ListParts::parse_response(&body).map_err(|_| unavailable())?;
+        // The parser keeps a continuation marker only for a truncated listing.
+        if listed.next_part_number_marker.is_some() {
+            return Err(unavailable());
+        }
+        Ok(Some(listed.parts))
+    }
+
+    async fn complete_upload<'a>(
+        &'a self,
+        key: &'a str,
+        upload_id: &'a str,
+        etags: impl Iterator<Item = &'a str>,
+    ) -> ApiResult<()> {
+        let action =
+            self.bucket
+                .complete_multipart_upload(Some(&self.credentials), key, upload_id, etags);
+        let url = action.sign(CLEANUP_TIMEOUT);
+        // The bucket can answer 200 and still report a failure in the body, so the
+        // caller confirms the assembled object's size instead of trusting this reply.
+        self.http
+            .post(url)
+            .timeout(UPLOAD_TIMEOUT)
+            .header(header::CONTENT_TYPE, "application/xml")
+            .body(action.body())
+            .send()
+            .await
+            .and_then(reqwest::Response::error_for_status)
+            .map_err(|_| unavailable())?;
+        Ok(())
+    }
+
+    async fn abort_upload(&self, key: &str, upload_id: &str) -> ApiResult<()> {
+        let url = self
+            .bucket
+            .abort_multipart_upload(Some(&self.credentials), key, upload_id)
+            .sign(CLEANUP_TIMEOUT);
+        let response = self
+            .http
+            .delete(url)
+            .timeout(CLEANUP_TIMEOUT)
+            .send()
+            .await
+            .map_err(|_| unavailable())?;
+        if response.status().is_success() || response.status() == StatusCode::NOT_FOUND {
+            Ok(())
+        } else {
+            Err(unavailable())
+        }
+    }
+
+    async fn size(&self, key: &str) -> ApiResult<Option<u64>> {
+        let url = self
+            .bucket
+            .head_object(Some(&self.credentials), key)
+            .sign(CLEANUP_TIMEOUT);
+        let response = self
+            .http
+            .head(url)
+            .timeout(CLEANUP_TIMEOUT)
+            .send()
+            .await
+            .map_err(|_| unavailable())?;
+        if response.status() == StatusCode::NOT_FOUND {
+            return Ok(None);
+        }
+        let response = response.error_for_status().map_err(|_| unavailable())?;
+        Ok(response
+            .headers()
+            .get(header::CONTENT_LENGTH)
+            .and_then(|value| value.to_str().ok())
+            .and_then(|value| value.parse().ok()))
+    }
+
     async fn delete(&self, key: &str) -> ApiResult<()> {
         let url = self
             .bucket
@@ -656,7 +1067,21 @@ impl ObjectStore {
 
 #[cfg(test)]
 mod tests {
-    use super::postgres_socket_config;
+    use super::{part_sizes, postgres_socket_config};
+
+    #[test]
+    fn direct_upload_parts_cover_the_declared_size_exactly() {
+        let sizes = |size, part| part_sizes(size, part).collect::<Vec<_>>();
+        assert_eq!(sizes(1, 8), [1]);
+        assert_eq!(sizes(8, 8), [8]);
+        assert_eq!(sizes(9, 8), [8, 1]);
+        assert_eq!(sizes(24, 8), [8, 8, 8]);
+        assert_eq!(sizes(10_000_000_000, 64 << 20).len(), 150);
+        assert_eq!(
+            sizes(10_000_000_000, 64 << 20).iter().sum::<u64>(),
+            10_000_000_000
+        );
+    }
 
     #[cfg(unix)]
     #[test]
