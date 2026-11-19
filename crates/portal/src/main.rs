@@ -37,6 +37,7 @@ enum BrowserAuth {
     WorkOs(workos::WorkOs),
 }
 
+#[derive(Debug)]
 struct ApiError(StatusCode, &'static str);
 type ApiResult<T> = Result<T, ApiError>;
 type PortalState = State<Arc<Portal>>;

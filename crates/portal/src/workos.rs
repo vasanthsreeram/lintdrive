@@ -19,6 +19,10 @@ use crate::{
     valid_token,
 };
 
+#[cfg(test)]
+#[path = "workos_tests.rs"]
+mod tests;
+
 const WORKOS: &str = "https://api.workos.com";
 const FLOW: &str = "__Host-lintdrive-auth";
 const SESSION: &str = "__Host-lintdrive-session";

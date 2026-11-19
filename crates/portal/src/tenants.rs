@@ -137,6 +137,11 @@ fn value(key: &str) -> Result<String, Box<dyn Error>> {
 }
 
 impl Tenants {
+    #[cfg(test)]
+    pub fn test_database(&self) -> &Pool {
+        &self.db
+    }
+
     pub async fn from_env() -> Result<Option<Self>, Box<dyn Error>> {
         if env::var_os("LINTDRIVE_TENANT_PG_SOCKET").is_none() {
             return Ok(None);
