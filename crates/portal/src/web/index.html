@@ -14,7 +14,12 @@
       <a class="brand" href="/" aria-label="LintDrive home">
         <span class="mark" aria-hidden="true"></span> LintDrive
       </a>
-      <span id="account" class="account"></span>
+      <div class="account-controls">
+        <span id="account" class="account"></span>
+        <form id="sign-out" method="post" action="/auth/logout" hidden>
+          <button class="small" type="submit">Sign out</button>
+        </form>
+      </div>
     </div>
   </header>
   <main>
@@ -27,7 +32,7 @@
     <div class="layout">
       <section class="card connect" aria-labelledby="connect-title">
         <h2 id="connect-title">Connect a device</h2>
-        <p>Run this on the computer or server you want to connect, then enter the code it gives you.</p>
+        <p>Run this on the computer or server you want to connect. Open the link it prints, review the device, and approve it.</p>
         <div class="command">
           <code id="connect-command">lintdrive-connect connect</code>
           <button id="copy" class="small" type="button" aria-label="Copy connection command">Copy</button>

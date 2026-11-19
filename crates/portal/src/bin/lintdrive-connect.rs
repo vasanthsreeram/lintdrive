@@ -17,6 +17,7 @@ use url::Url;
 
 const ORIGIN: &str = "LINTDRIVE_PORTAL_URL";
 const TOKEN: &str = "LINTDRIVE_SESSION_TOKEN";
+const DEFAULT_PORTAL: &str = "https://drive.lintlabs.org";
 
 #[derive(Deserialize)]
 struct DeviceChallenge {
@@ -41,18 +42,33 @@ async fn main() -> Result<(), Box<dyn Error>> {
         .timeout(Duration::from_secs(600))
         .build()?;
     match args.first().and_then(|value| value.to_str()) {
-        Some("connect") if args.len() >= 3 => {
-            let origin = portal_url(text(&args[1])?)?;
-            let mut command = if args.len() == 3 {
-                Command::new(shell()?)
-            } else if args.len() >= 5 && args[3] == "--" {
-                let mut child = Command::new(&args[4]);
-                child.args(&args[5..]);
-                child
-            } else {
-                return Err("Use -- before the command to run.".into());
+        Some("connect") => {
+            let mut parts = args[1..].splitn(2, |arg| arg == "--");
+            let connection = parts.next().unwrap_or_default();
+            let (portal, label) = match connection {
+                [] => (DEFAULT_PORTAL, "My device"),
+                [first] => {
+                    let first = text(first)?;
+                    if first.contains("://") {
+                        (first, "My device")
+                    } else {
+                        (DEFAULT_PORTAL, first)
+                    }
+                }
+                [portal, label] => (text(portal)?, text(label)?),
+                _ => return Err("Use connect [PORTAL_URL] [DEVICE_NAME] [-- COMMAND].".into()),
             };
-            let token = connect(&http, &origin, text(&args[2])?).await?;
+            let origin = portal_url(portal)?;
+            let mut command = match parts.next() {
+                None => Command::new(shell()?),
+                Some([program, rest @ ..]) => {
+                    let mut child = Command::new(program);
+                    child.args(rest);
+                    child
+                }
+                Some([]) => return Err("Pass a command after --.".into()),
+            };
+            let token = connect(&http, &origin, label).await?;
             println!("Connected. The command can use this session for up to 24 hours.");
             let status = command
                 .env(ORIGIN, origin.as_str())
@@ -132,7 +148,7 @@ async fn main() -> Result<(), Box<dyn Error>> {
         }
         _ => {
             println!(
-                "lintdrive-connect connect PORTAL_URL DEVICE_NAME [-- COMMAND]\n\
+                "lintdrive-connect connect [PORTAL_URL] [DEVICE_NAME] [-- COMMAND]\n\
                  lintdrive-connect stores\n\
                  lintdrive-connect put STORE OBJECT SOURCE_FILE\n\
                  lintdrive-connect get STORE OBJECT DESTINATION_FILE"
@@ -162,14 +178,21 @@ async fn connect(http: &Client, origin: &Url, label: &str) -> Result<String, Box
         .error_for_status()?
         .json()
         .await?;
-    let verification_url = origin.join("/manage")?;
+    let mut verification_url = origin.join("/manage")?;
     if Url::parse(&challenge.verification_uri)? != verification_url {
         return Err("The verification page did not match the portal origin.".into());
     }
+    verification_url.set_fragment(Some(&format!("pair={}", challenge.user_code)));
+    println!("Approve this device at {verification_url}");
     println!(
-        "Open {} and enter {}.",
-        verification_url, challenge.user_code
+        "If asked for a connection code, enter {}.",
+        challenge.user_code
     );
+    if env::var_os("SSH_CONNECTION").is_none() {
+        std::thread::spawn(move || {
+            let _ = webbrowser::open(verification_url.as_str());
+        });
+    }
     let deadline = Instant::now() + Duration::from_secs(challenge.expires_in.min(300));
     let interval = Duration::from_secs(challenge.interval.clamp(1, 15));
     while Instant::now() < deadline {

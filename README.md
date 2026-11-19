@@ -49,15 +49,17 @@ The desktop milestone covers mounting and agent read access. Browsable file vers
 
 The Rust portal lets an operator approve a device code and disconnect the device later. The approved device can read and write through the portal's HTTP API to the configured storage directories. The portal gives the device a short-lived session and keeps JuiceFS and R2 credentials on the storage host.
 
-Build both the portal and its connection CLI with `cargo build --locked -p lintdrive-portal`.
+For a new workspace member, ask the operator to approve your email. With WorkOS, use **Create account** on the portal and verify your email. Existing members can select **Sign in**. On a Cloudflare Access deployment, the operator adds the email to both the Access policy and portal allowlist. To install the connection CLI, run `cargo install --locked --path crates/portal --bin lintdrive-connect` from this repository. The CLI connects to storage over HTTPS and works without a filesystem driver.
 
 ```sh
-lintdrive-connect connect https://drive.lintlabs.org "Mac mini"
+lintdrive-connect connect "Mac mini"
 # Inside the connected shell
 lintdrive-connect stores
 lintdrive-connect put hqc1-disk sample.gguf ./sample.gguf
 lintdrive-connect get hqc1-disk sample.gguf ./downloaded.gguf
 ```
+
+On a desktop, the CLI opens your browser. On a remote server, open the printed link on your own computer. The link fills in the connection code, so you can select **Review**, confirm the device name, and select **Approve connection**. The terminal prints **Connected** when the session is ready. To use a self-hosted portal, pass its HTTPS URL before the device name.
 
 To connect a service process, append `-- COMMAND ARGUMENTS` instead of opening a shell. The command receives `LINTDRIVE_PORTAL_URL` and `LINTDRIVE_SESSION_TOKEN` in its environment. Keep the session token out of logs and command arguments. Connections expire after 24 hours. The CLI ends the session when its child exits, and the portal can revoke a session immediately.
 
@@ -67,8 +69,12 @@ To connect a service process, append `-- COMMAND ARGUMENTS` instead of opening a
 
 - `LINTDRIVE_PUBLIC_ORIGIN` set to the HTTPS origin, defaulting to `https://drive.lintlabs.org`.
 - `LINTDRIVE_PORTAL_BIND` set to a loopback address. Point HTTPS ingress for the hostname at this listener.
-- `LINTDRIVE_ACCESS_ISSUER`, `LINTDRIVE_ACCESS_AUDIENCE`, and `LINTDRIVE_APPROVERS` set to the Cloudflare Access team HTTPS origin, the Access application's audience, and a comma-separated list of operator emails. Protect `/manage` and its descendants with that Access application. The portal verifies the signed assertion. The device API under `/api` uses its own session protocol.
+- `LINTDRIVE_APPROVERS` set to a comma-separated list of approved emails. Each approved account can manage connections and approve devices with access to the configured workspace storage.
+- For Cloudflare Access, set `LINTDRIVE_ACCESS_ISSUER` and `LINTDRIVE_ACCESS_AUDIENCE` to the Access team HTTPS origin and the application's audience. Protect `/manage` and its descendants with that Access application. The portal verifies the signed assertion.
+- For WorkOS, set `LINTDRIVE_WORKOS_CLIENT_ID` to the AuthKit client ID. In the WorkOS application's Redirects tab, add `<portal-origin>/auth/callback` as a redirect, `<portal-origin>/auth/login` as the initiate login URI, and `<portal-origin>/` as the default sign-out URI. Forward `/manage` and `/auth` to the authenticated portal. If the WorkOS application requires a confidential client, bind its own `WORKOS_API_KEY` through the portal's registered Keyholder service. The device API under `/api` keeps its existing session protocol.
 - `LINTDRIVE_CONNECTION_DB` set to an absolute SQLite path owned by the portal service.
 - `LINTDRIVE_STORES` set to a JSON array such as `[{"id":"hqc1-disk","name":"HQC1 local disk","route":"HQC1","directory":"/srv/lintdrive/benchmark"}]`. Use dedicated directories the service can access. Start any storage mounts before starting the portal.
 
 The file endpoints accept new objects by name and serve them back as bytes. They preserve existing objects when a name is reused. Each upload supports up to 512 MB, subject to the ingress request limit. Use the same object sizes, locations, endpoint type, and client when benchmarking portal traffic.
+
+See the [storage benchmark](docs/storage-benchmark.md) for measured results and the scope of each test.

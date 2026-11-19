@@ -5,6 +5,7 @@ edition.workspace = true
 
 [dependencies]
 axum = "0.8"
+base64 = "0.22"
 futures-util = "0.3"
 jsonwebtoken = { version = "10", default-features = false, features = ["rust_crypto"] }
 rand = "0.9"
@@ -17,3 +18,4 @@ tempfile = "3"
 tokio = { version = "1", features = ["fs", "io-util", "macros", "net", "rt-multi-thread", "sync", "time"] }
 tokio-util = { version = "0.7", features = ["io"] }
 url = "2.5"
+webbrowser = "1.2"

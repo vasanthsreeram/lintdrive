@@ -49,7 +49,10 @@ function row(title, detail) {
 async function refresh() {
   const result = await api("/manage/api");
   element("account").textContent = result.identity;
-  element("connect-command").textContent = `lintdrive-connect connect ${result.origin} "My device"`;
+  element("sign-out").hidden = !result.uses_workos;
+  element("connect-command").textContent = result.origin === "https://drive.lintlabs.org"
+    ? 'lintdrive-connect connect "My device"'
+    : `lintdrive-connect connect ${result.origin} "My device"`;
   const storage = element("storage");
   storage.replaceChildren(...result.storage.map((item) => row(item.name, item.route)));
   const noStorage = element("storage-empty");
@@ -135,4 +138,21 @@ element("copy").addEventListener("click", async () => {
 });
 
 element("refresh").addEventListener("click", () => refresh().catch((error) => notice(error.message, true)));
+element("sign-out").addEventListener("submit", async (event) => {
+  event.preventDefault();
+  try {
+    const signOut = await api("/auth/logout", {});
+    window.location.assign(signOut.next);
+  } catch (error) {
+    notice(error.message, true);
+  }
+});
+const pairingCode = new URLSearchParams(window.location.hash.slice(1)).get("pair")
+  || sessionStorage.getItem("lintdrive-pairing");
+sessionStorage.removeItem("lintdrive-pairing");
+if (pairingCode && /^[A-F0-9]{4}-[A-F0-9]{4}$/.test(pairingCode)) {
+  history.replaceState(null, "", window.location.pathname + window.location.search);
+  codeField.value = pairingCode;
+  codeField.focus();
+}
 refresh().catch((error) => notice(error.message, true));

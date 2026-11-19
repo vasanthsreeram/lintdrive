@@ -1,6 +1,7 @@
 mod access;
 mod connections;
 mod storage;
+mod workos;
 
 use std::{env, error::Error, net::SocketAddr, path::PathBuf, sync::Arc};
 
@@ -22,9 +23,15 @@ use url::Url;
 
 struct Portal {
     public_origin: String,
-    access: Option<Access>,
+    auth: BrowserAuth,
     devices: Connections,
     storage: Storage,
+}
+
+enum BrowserAuth {
+    Preview,
+    Cloudflare(Access),
+    WorkOs(workos::WorkOs),
 }
 
 struct ApiError(StatusCode, &'static str);
@@ -79,10 +86,15 @@ async fn main() -> Result<(), Box<dyn Error>> {
                 .into(),
         );
     }
-    let access = if preview {
-        None
+    let auth = if let Ok(client_id) = env::var("LINTDRIVE_WORKOS_CLIENT_ID") {
+        BrowserAuth::WorkOs(workos::WorkOs::new(
+            client_id,
+            &env::var("LINTDRIVE_APPROVERS")?,
+        )?)
+    } else if preview {
+        BrowserAuth::Preview
     } else {
-        Some(
+        BrowserAuth::Cloudflare(
             Access::start(
                 &env::var("LINTDRIVE_ACCESS_ISSUER")?,
                 &env::var("LINTDRIVE_ACCESS_AUDIENCE")?,
@@ -100,7 +112,7 @@ async fn main() -> Result<(), Box<dyn Error>> {
     }
     let state = Arc::new(Portal {
         public_origin: origin.origin().ascii_serialization(),
-        access,
+        auth,
         devices: Connections::open(&registry)?,
         storage: Storage::new(&env::var("LINTDRIVE_STORES").unwrap_or_else(|_| "[]".to_owned()))?,
     });
@@ -108,8 +120,12 @@ async fn main() -> Result<(), Box<dyn Error>> {
     let app = Router::new()
         .route("/", get(|| async { Redirect::to("/manage") }))
         .route("/manage", get(page))
+        .route("/auth/login", get(workos::login))
+        .route("/auth/callback", get(workos::callback))
+        .route("/auth/logout", post(workos::logout))
         .route("/assets/portal.css", get(css))
         .route("/assets/portal.js", get(script))
+        .route("/assets/sign-in.js", get(sign_in_script))
         .route("/healthz", get(|| async { Json(json!({"status":"ok"})) }))
         .route("/api/device/start", post(start_device))
         .route("/api/device/token", post(exchange_device))
@@ -133,7 +149,17 @@ async fn main() -> Result<(), Box<dyn Error>> {
 }
 
 async fn page(State(portal): PortalState, headers: HeaderMap) -> ApiResult<Html<&'static str>> {
-    operator(&portal, &headers).await?;
+    if matches!(portal.auth, BrowserAuth::WorkOs(_)) {
+        match operator(&portal, &headers).await {
+            Ok(_) => {}
+            Err(ApiError(StatusCode::UNAUTHORIZED, _)) => {
+                return Ok(Html(include_str!("web/sign-in.html")));
+            }
+            Err(error) => return Err(error),
+        }
+    } else {
+        operator(&portal, &headers).await?;
+    }
     Ok(Html(include_str!("web/index.html")))
 }
 
@@ -151,6 +177,13 @@ async fn script() -> impl IntoResponse {
     )
 }
 
+async fn sign_in_script() -> impl IntoResponse {
+    (
+        [(header::CONTENT_TYPE, "text/javascript; charset=utf-8")],
+        include_str!("web/sign-in.js"),
+    )
+}
+
 async fn status(
     State(portal): PortalState,
     headers: HeaderMap,
@@ -158,7 +191,8 @@ async fn status(
     let identity = operator(&portal, &headers).await?;
     Ok(Json(json!({
         "identity": identity,
-        "preview": portal.access.is_none(),
+        "preview": matches!(portal.auth, BrowserAuth::Preview),
+        "uses_workos": matches!(portal.auth, BrowserAuth::WorkOs(_)),
         "origin": portal.public_origin,
         "devices": portal.devices.list()?,
         "storage": portal.storage.list()
@@ -342,23 +376,29 @@ async fn disconnect(State(portal): PortalState, headers: HeaderMap) -> ApiResult
 }
 
 async fn operator(portal: &Portal, headers: &HeaderMap) -> ApiResult<String> {
-    match &portal.access {
-        Some(access) => access.operator(headers).await.ok_or(ApiError::new(
-            StatusCode::UNAUTHORIZED,
-            "workspace_sign_in_required",
-        )),
-        None if headers
-            .get(header::HOST)
-            .and_then(|value| value.to_str().ok())
-            == portal.public_origin.strip_prefix("http://") =>
+    let identity = match &portal.auth {
+        BrowserAuth::Cloudflare(access) => access.operator(headers).await,
+        BrowserAuth::WorkOs(workos) => match workos::session_cookie(portal, headers) {
+            Some(token) => portal
+                .devices
+                .browser_identity(token)?
+                .filter(|email| workos.allows(email)),
+            None => None,
+        },
+        BrowserAuth::Preview
+            if headers
+                .get(header::HOST)
+                .and_then(|value| value.to_str().ok())
+                == portal.public_origin.strip_prefix("http://") =>
         {
-            Ok("Local preview".to_owned())
+            Some("Local preview".to_owned())
         }
-        None => Err(ApiError::new(
-            StatusCode::UNAUTHORIZED,
-            "workspace_sign_in_required",
-        )),
-    }
+        BrowserAuth::Preview => None,
+    };
+    identity.ok_or(ApiError::new(
+        StatusCode::UNAUTHORIZED,
+        "workspace_sign_in_required",
+    ))
 }
 
 fn check_origin(portal: &Portal, headers: &HeaderMap) -> ApiResult<()> {

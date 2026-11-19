@@ -53,6 +53,12 @@ impl Connections {
                  label TEXT NOT NULL,
                  approved_by TEXT NOT NULL,
                  expires_at INTEGER NOT NULL
+             );
+             CREATE TABLE IF NOT EXISTS browser_sessions (
+                 token_hash TEXT PRIMARY KEY NOT NULL,
+                 email TEXT NOT NULL,
+                 workos_session_id TEXT NOT NULL,
+                 expires_at INTEGER NOT NULL
              );",
         )?;
         Ok(Self(Mutex::new(db)))
@@ -184,9 +190,55 @@ impl Connections {
             .execute("DELETE FROM devices WHERE token_hash = ?1", [hash(token)])?;
         Ok(())
     }
+
+    pub fn start_browser_session(
+        &self,
+        email: &str,
+        session_id: &str,
+        expires_at: i64,
+    ) -> rusqlite::Result<String> {
+        let mut db = self.0.lock().expect("connection registry mutex");
+        let tx = db.transaction()?;
+        tx.execute(
+            "DELETE FROM browser_sessions WHERE expires_at <= ?1",
+            [now()],
+        )?;
+        let token = random_hex::<32>();
+        tx.execute(
+            "INSERT INTO browser_sessions (token_hash, email, workos_session_id, expires_at)
+             VALUES (?1, ?2, ?3, ?4)",
+            params![hash(&token), email, session_id, expires_at],
+        )?;
+        tx.commit()?;
+        Ok(token)
+    }
+
+    pub fn browser_identity(&self, token: &str) -> rusqlite::Result<Option<String>> {
+        self.0
+            .lock()
+            .expect("connection registry mutex")
+            .query_row(
+                "SELECT email FROM browser_sessions WHERE token_hash = ?1 AND expires_at > ?2",
+                params![hash(token), now()],
+                |row| row.get(0),
+            )
+            .optional()
+    }
+
+    pub fn end_browser_session(&self, token: &str) -> rusqlite::Result<Option<String>> {
+        self.0
+            .lock()
+            .expect("connection registry mutex")
+            .query_row(
+                "DELETE FROM browser_sessions WHERE token_hash = ?1 RETURNING workos_session_id",
+                [hash(token)],
+                |row| row.get(0),
+            )
+            .optional()
+    }
 }
 
-fn random_hex<const N: usize>() -> String
+pub(crate) fn random_hex<const N: usize>() -> String
 where
     rand::distr::StandardUniform: rand::distr::Distribution<[u8; N]>,
 {
@@ -200,7 +252,7 @@ fn hash(value: &str) -> String {
     format!("{:x}", Sha256::digest(value))
 }
 
-fn now() -> i64 {
+pub(crate) fn now() -> i64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .expect("clock before Unix epoch")

@@ -2295,6 +2295,7 @@ name = "lintdrive-portal"
 version = "0.1.0"
 dependencies = [
  "axum",
+ "base64 0.22.1",
  "futures-util",
  "jsonwebtoken",
  "rand 0.9.5",
@@ -2307,6 +2308,7 @@ dependencies = [
  "tokio",
  "tokio-util",
  "url",
+ "webbrowser",
 ]
 
 [[package]]
