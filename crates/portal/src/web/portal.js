@@ -11,6 +11,7 @@ let reviewedCode = "";
 let nextFilePage = null;
 let fileListRequest = 0;
 let uploadLimit = null;
+let singleUploadLimit = null;
 
 const messages = {
   invalid_user_code: "Enter the code in the format 0000-0000.",
@@ -21,6 +22,11 @@ const messages = {
   object_exists: "A file already uses this name. Choose a different name.",
   object_not_found: "This file is already gone.",
   invalid_object_name: "Choose a name with letters, numbers, periods, dashes, or underscores.",
+  object_too_large: "This file is larger than one upload allows.",
+  empty_upload: "This file is empty.",
+  upload_mismatch: "The upload did not arrive intact. Try again.",
+  upload_not_found: "This upload expired or was replaced. Try again.",
+  too_many_uploads: "Too many uploads are in progress. Wait for one to finish.",
 };
 
 function notice(message, error = false) {
@@ -160,6 +166,9 @@ async function refresh() {
   uploadLimit = personal && Number.isSafeInteger(result.upload_limit_bytes) && result.upload_limit_bytes > 0
     ? result.upload_limit_bytes
     : null;
+  singleUploadLimit = personal && Number.isSafeInteger(result.single_upload_bytes)
+    ? result.single_upload_bytes
+    : uploadLimit;
   element("upload-limit").hidden = uploadLimit === null;
   element("upload-limit").textContent = uploadLimit === null ? "" : `Up to ${formatBytes(uploadLimit)} per upload.`;
   element("connect-command").textContent = result.origin === "https://drive.lintlabs.org"
@@ -206,6 +215,59 @@ function updateUploadName() {
   nameInput.value = file?.name ?? "";
 }
 
+const PART_ATTEMPTS = 4;
+
+async function sendPart(url, part) {
+  for (let attempt = 1; ; attempt++) {
+    let retry = true;
+    try {
+      // The link carries its own authorization and accepts exactly this many bytes.
+      const response = await fetch(url, {
+        method: "PUT",
+        body: part,
+        credentials: "omit",
+        referrerPolicy: "no-referrer",
+      });
+      if (response.ok) return;
+      retry = response.status >= 500 || response.status === 429;
+    } catch {
+      // A dropped connection is worth another attempt.
+    }
+    if (!retry || attempt === PART_ATTEMPTS) throw new Error("The upload was interrupted. Try again.");
+    await new Promise((resolve) => setTimeout(resolve, 1000 * 2 ** attempt));
+  }
+}
+
+// Files too large for one request go straight to storage in parts. The portal
+// reserves the space first and checks what arrived before the file appears.
+async function uploadInParts(name, file) {
+  const upload = await api("/manage/api/uploads", { name, size_bytes: file.size });
+  const target = `/manage/api/uploads/${upload.id}`;
+  let next = 0;
+  let sent = 0;
+  let failed = false;
+  const send = async () => {
+    while (!failed && next < upload.parts.length) {
+      const index = next++;
+      const part = file.slice(index * upload.part_bytes, (index + 1) * upload.part_bytes);
+      await sendPart(upload.parts[index], part);
+      sent += part.size;
+      fileNotice(`Uploading ${name}… ${Math.floor((sent / file.size) * 100)}%`);
+    }
+  };
+  try {
+    await Promise.all(Array.from({ length: Math.min(4, upload.parts.length) }, () =>
+      send().catch((error) => {
+        failed = true;
+        throw error;
+      })));
+    await request(`${target}/complete`, { method: "POST" });
+  } catch (error) {
+    fetch(target, { method: "DELETE", keepalive: true }).catch(() => {});
+    throw error;
+  }
+}
+
 fileInput.addEventListener("change", updateUploadName);
 moreFiles.addEventListener("click", () => loadFiles(true).catch((error) => fileNotice(error.message, true)));
 element("upload-form").addEventListener("submit", async (event) => {
@@ -227,7 +289,8 @@ element("upload-form").addEventListener("submit", async (event) => {
   uploadButton.disabled = fileInput.disabled = nameInput.disabled = true;
   fileNotice(`Uploading ${name}…`);
   try {
-    await request(fileUrl(name), { method: "PUT", body: file });
+    if (singleUploadLimit !== null && file.size > singleUploadLimit) await uploadInParts(name, file);
+    else await request(fileUrl(name), { method: "PUT", body: file });
     fileInput.value = "";
     fileNotice(`Uploaded ${name}.`);
   } catch (error) {
