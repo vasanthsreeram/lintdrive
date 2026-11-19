@@ -291,3 +291,43 @@ pub(crate) fn now() -> i64 {
         .expect("clock before Unix epoch")
         .as_secs() as i64
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn migration_preserves_legacy_operator_device_scope() {
+        let file = tempfile::NamedTempFile::new().unwrap();
+        {
+            let db = Connection::open(file.path()).unwrap();
+            db.execute_batch(
+                "CREATE TABLE devices (
+                   id text PRIMARY KEY, token_hash text NOT NULL, label text NOT NULL,
+                   approved_by text NOT NULL, expires_at integer NOT NULL
+                );",
+            )
+            .unwrap();
+            db.execute(
+                "INSERT INTO devices VALUES ('existing', ?1, 'Old device', 'owner@example.test', ?2)",
+                params![hash("old-device-token"), now() + 3600],
+            )
+            .unwrap();
+        }
+        let registry = Connections::open(file.path()).unwrap();
+        let owner = registry
+            .device_identity("old-device-token")
+            .unwrap()
+            .unwrap();
+        assert_eq!(owner.email, "owner@example.test");
+        assert!(owner.account_id.is_none());
+        assert_eq!(registry.list(&owner).unwrap().len(), 1);
+        let personal = Identity {
+            email: "member@example.test".into(),
+            account_id: Some("member-tenant".into()),
+        };
+        assert!(registry.list(&personal).unwrap().is_empty());
+        assert!(!registry.revoke("existing", &personal).unwrap());
+        assert!(registry.revoke("existing", &owner).unwrap());
+    }
+}

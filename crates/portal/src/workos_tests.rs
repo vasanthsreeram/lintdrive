@@ -390,6 +390,8 @@ async fn verified_signup_quota_isolation_and_recovery() {
     )
     .await
     .unwrap();
+    drop(db);
+    tenants.cleanup().await.unwrap();
 }
 
 use std::io;

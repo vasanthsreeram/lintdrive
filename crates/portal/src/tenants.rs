@@ -445,7 +445,7 @@ impl Tenants {
         Ok(StatusCode::NO_CONTENT)
     }
 
-    async fn cleanup(&self) -> ApiResult<()> {
+    pub(super) async fn cleanup(&self) -> ApiResult<()> {
         let client = self.db.get().await.map_err(|_| unavailable())?;
         // An expired upload cannot be published. Claim due rows and delay the next
         // attempt before contacting R2, allowing another sweep to retry a crash.
