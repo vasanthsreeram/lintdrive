@@ -125,7 +125,8 @@ impl WorkOs {
         let key =
             DecodingKey::from_jwk(keys.find(&kid).ok_or_else(invalid)?).map_err(|_| invalid())?;
         let mut validation = Validation::new(Algorithm::RS256);
-        validation.set_issuer(&["https://api.workos.com/"]);
+        let issuer = format!("{WORKOS}/user_management/{}", self.client_id);
+        validation.set_issuer(&[issuer]);
         validation.set_required_spec_claims(&["sub", "iss", "exp"]);
         validation.set_audience(&[&self.client_id]);
         // WorkOS AuthKit access tokens do not require an aud claim. If present,
