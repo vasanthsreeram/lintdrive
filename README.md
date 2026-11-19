@@ -1,92 +1,129 @@
-# <img src="crates/portal/src/web/site/favicon.svg" width="36" height="36" align="absmiddle" alt=""> LintDrive
-
-**A private drive for your browser and terminal.** Upload a project brief, approve another computer, and download the file straight into the folder where you work. A local agent can read that copy from a folder you choose.
-
 <p>
-  <a href="https://drive.lintlabs.org/"><img src="docs/assets/guide/open.svg" width="163" height="34" align="absmiddle" alt="Open drive.lintlabs.org"></a>
-  <a href="https://github.com/vasanthsreeram/lintdrive/actions/workflows/ci.yml"><img src="docs/assets/guide/checks.svg" width="85" height="34" align="absmiddle" alt="Rust CI checks"></a>
-  <a href="LICENSE"><img src="docs/assets/guide/license.svg" width="62" height="34" align="absmiddle" alt="MIT license"></a>
+  <a href="https://drive.lintlabs.org/"><img src="docs/assets/readme/banner.png" alt="LintDrive by LintLabs. One drive for you and your agents: a browser, a terminal, Claude Code, Codex and a CI runner all reach the same drive." width="100%"></a>
 </p>
 
-<picture>
-  <source media="(max-width: 600px) and (prefers-reduced-motion: reduce)" srcset="docs/assets/guide/handoff-mobile-still.webp">
-  <source media="(prefers-reduced-motion: reduce)" srcset="docs/assets/guide/handoff-still.webp">
-  <source media="(max-width: 600px)" srcset="docs/assets/guide/handoff-mobile.webp">
-  <img src="docs/assets/guide/handoff.webp" width="960" alt="Follow brief.md. Upload it in the browser, download a copy with the approved terminal, then let a local agent read the chosen folder.">
-</picture>
+# LintDrive
 
-[Watch the 32-second demo](https://drive.lintlabs.org/#demo) · [Try the handoff](#try-the-handoff) · [Desktop setup](docs/setup.md#start-the-desktop-app)
+**One drive for you and your AI agents.** Put a file in from the browser, pull it from any terminal you approve, and point Claude Code or Codex at the same folder. The hosted drive at **[drive.lintlabs.org](https://drive.lintlabs.org/)** starts with 20 GB free.
 
-## Try the handoff
+[Open your drive](https://drive.lintlabs.org/) · [Pricing](https://drive.lintlabs.org/pricing) · [Quick start](#quick-start) · [Run your own](#run-your-own)
 
-### Upload the brief
+## Three ways in, one set of files
 
-Open [drive.lintlabs.org](https://drive.lintlabs.org/) and sign in with email. Under **Files**, choose [the sample brief](docs/examples/brief.md) from this checkout and select **Upload**. Keep the name `brief.md`.
+<p>
+  <img src="docs/assets/readme/ways.png" alt="Three ways to reach the same files. In the browser you upload files to a private drive. In a paired terminal you run lintdrive-connect to download them. An agent lists and reads the folder through the LintDrive MCP server." width="100%">
+</p>
 
-### Approve a terminal and download the file
+| Way in | What it does | Limits |
+| --- | --- | --- |
+| **Browser** | Upload, download and delete files in a private account. | 20 GB free, 100 MB per upload |
+| **Paired terminal** | `lintdrive-connect` moves files after you approve the device in the browser. | Sessions last up to 24 hours and can be revoked |
+| **Agent over MCP** | `lintdrive-mcp` lets an MCP client list and read one folder you choose. | Read-only, 200 names per listing, 128 KiB per file |
+| **Desktop mount** | The desktop app mounts a shared volume as an ordinary folder on macOS, Windows and Linux. | Runs on storage you host |
 
-From the repository root, install the CLI with stable Rust and start a session on the computer that needs the file.
+## Quick start
+
+You need stable Rust. Run these from a clone of this repository.
+
+**1. Put a file in your drive.** Sign in at [drive.lintlabs.org](https://drive.lintlabs.org/) and upload [`docs/examples/brief.md`](docs/examples/brief.md).
+
+**2. Pair a terminal and pull the file.**
 
 ```sh
 cargo install --locked --path crates/portal --bin lintdrive-connect
 lintdrive-connect connect "My laptop"
 ```
 
-Open the link the CLI prints. Review **My laptop** in the browser and select **Approve connection**. In the connected shell, download a copy into a new folder.
+Open the link it prints and approve **My laptop**. The command starts a connected shell. Download the brief into a new folder:
 
 ```sh
 mkdir handoff
 lintdrive-connect get personal brief.md handoff/brief.md
 ```
 
-To upload an edited copy, pick a fresh name. The drive preserves a file if you reuse its name.
+To send a file back, give it a name the drive has not used. Existing files are never overwritten.
 
 ```sh
-lintdrive-connect put personal revised-brief.md handoff/brief.md
+lintdrive-connect put personal notes.md handoff/notes.md
 ```
 
-Type `exit` to end the session, or revoke it from the browser.
+Type `exit` to end the session.
 
-### Let an agent read the local copy
-
-Build the Model Context Protocol (MCP) server. It exposes `list_directory` and `read_file` over stdio.
+**3. Give the folder to your agent.**
 
 ```sh
 cargo build --locked -p lintdrive-mcp
 ```
 
-<details>
-<summary>Configure the MCP client</summary>
-
-Replace both paths with absolute paths on the machine running the MCP client.
+Add the server to your MCP client. Use absolute paths.
 
 ```json
 {
   "mcpServers": {
     "lintdrive": {
       "command": "/absolute/path/to/lintdrive/target/debug/lintdrive-mcp",
-      "env": {
-        "LINTDRIVE_SHARED_FOLDER": "/absolute/path/to/lintdrive/handoff"
-      }
+      "env": { "LINTDRIVE_SHARED_FOLDER": "/absolute/path/to/lintdrive/handoff" }
     }
   }
 }
 ```
 
-On Windows, use the `lintdrive-mcp.exe` binary and JSON-escaped paths.
+Ask the agent what `brief.md` says. It can call `list_directory` and `read_file`, and it cannot read anything outside that folder.
 
-</details>
+## Mount it like a disk
 
-Ask your agent **“What three topics does `brief.md` ask us to cover?”** It can list the folder and read the brief with LintDrive’s two tools.
+The desktop app mounts a [JuiceFS](https://juicefs.com/docs/community/introduction/) volume, with file contents in your R2 bucket and names and folders in your Postgres. Reads are cached on your machine by default, so a warm walk of a repository takes about as long as it does on a local disk.
 
-## Where the files live
+<p>
+  <img src="docs/assets/readme/walk.png" alt="Warm walk of a 472-file repository. Local SSD 3.6 ms, LintDrive mount 5.1 ms, LintDrive with caching off 75.5 ms." width="100%">
+</p>
 
-| Access | Storage and permissions |
+| Mounted volume on Postgres and R2 | Caching off | Default |
+| --- | ---: | ---: |
+| Warm walk of 472 files | 75.5 ms | 5.1 ms |
+| Warm text search of 224 files | 39.8 ms | 14.5 ms |
+| New file appears on another device | 2 ms | 0.6 s |
+
+Writes still wait for R2 by default. An optional setting acknowledges saves from local disk and uploads them in the background, which cut a 472-file copy from 188 s to 3.8 s.
+
+[How to mount a drive](docs/setup.md#start-the-desktop-app) · [Full results and method](docs/storage-benchmark.md#cached-mounts-on-postgres-and-r2)
+
+## Measured against FlashDrive
+
+<p>
+  <img src="docs/assets/readme/speed.png" alt="Transfer times. Upload a 161 MB model: LintDrive 3.5 s, FlashDrive 110.1 s. Download it again: 3.9 s against 20.2 s. Upload a 1 KB note from Germany: 0.65 s against 6.58 s." width="100%">
+</p>
+
+The first two rows used the same Mac mini and the same file. LintDrive is the median of three runs over a private link to its Singapore server, and FlashDrive is one run to its hosted service. The third row ran from one server in Germany. LintDrive is slower in one case we measured: a 64 MB download from Germany took 41 s against FlashDrive's 8 s, since LintDrive stores files in Singapore. [Every number and how it was measured](docs/storage-benchmark.md)
+
+## Hosted plans
+
+| Plan | Space | Per month |
+| --- | ---: | ---: |
+| Free | 20 GB | $0 |
+| Plus | 100 GB | $4 |
+| Pro | 500 GB | $14 |
+| Max | 1 TB | $26 |
+
+Downloads are never metered. Paid plans are opening soon. [How the prices are set](docs/pricing.md)
+
+## Run your own
+
+- **Portal.** [Start a local preview](docs/setup.md#portal-preview-and-deployment) or [serve personal drives from your own R2 bucket and Postgres](docs/setup.md#personal-storage-rollout).
+- **Mounted volume.** [Try a local volume](docs/setup.md#local-development-volume) with SQLite and files on disk, or [share one backed by Postgres and R2](docs/setup.md#shared-postgres-and-r2-volume).
+- **Contribute.** The [contributor guide](CONTRIBUTING.md) maps the four Rust crates and their build and test commands.
+
+| Crate | What it is |
 | --- | --- |
-| [Hosted personal drive](https://drive.lintlabs.org/) | The browser and approved CLI share one email-verified account. 20 GB free per account, 100 MB per hosted upload, and up to 24 hours per device session. [Paid plans](docs/pricing.md) go up to 1 TB. |
-| [Self-hosted desktop mount](docs/setup.md#start-the-desktop-app) | An operator-managed JuiceFS volume opens in the file manager on macOS, Windows, and Linux. Try a [local development volume](docs/setup.md#local-development-volume) or configure a [shared PostgreSQL and R2 volume](docs/setup.md#shared-postgres-and-r2-volume). |
-| [Local agent](docs/setup.md#connect-an-agent-over-mcp) | Read-only access to a chosen local or mounted folder. The server can list up to 200 names per call and read UTF-8 files up to 128 KiB. |
+| `crates/portal` | The web portal, the device pairing API and the `lintdrive-connect` CLI |
+| `crates/desktop` | The desktop app that mounts and unmounts a drive |
+| `crates/mcp` | The read-only MCP server |
+| `crates/core` | Shared mount logic |
 
-## Build and contribute
+## License
 
-See [Desktop, agent and portal setup](docs/setup.md) for local development and [CONTRIBUTING](CONTRIBUTING.md) for the Rust workspace and test commands. The code uses the [MIT License](LICENSE). JuiceFS Community Edition uses [Apache 2.0](https://github.com/juicedata/juicefs/blob/main/LICENSE).
+LintDrive is released under the [MIT License](LICENSE). JuiceFS Community Edition uses [Apache 2.0](https://github.com/juicedata/juicefs/blob/main/LICENSE). The site uses [Geist](https://vercel.com/font) under the [SIL Open Font License](crates/portal/src/web/site/Geist-LICENSE.txt).
+
+<p>
+  <a href="https://lintlabs.org/"><img src="docs/assets/readme/lintlabs.png" alt="A LintLabs product" width="190"></a>
+</p>

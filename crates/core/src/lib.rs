@@ -11,10 +11,47 @@ pub struct JuiceFs {
     binary: PathBuf,
 }
 
-#[derive(Clone, Copy, Default)]
+/// Caches a mount uses. Both read caches are on by default.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct MountCache {
     pub file_opens: bool,
     pub directory_listings: bool,
+    /// Acknowledge writes from local disk and upload them in the background.
+    /// A file that has not finished uploading is lost if this machine fails.
+    pub background_uploads: bool,
+}
+
+impl Default for MountCache {
+    fn default() -> Self {
+        Self {
+            file_opens: true,
+            directory_listings: true,
+            background_uploads: false,
+        }
+    }
+}
+
+impl MountCache {
+    /// Every read checks the metadata server, so other devices' changes appear at once.
+    pub const OFF: Self = Self {
+        file_opens: false,
+        directory_listings: false,
+        background_uploads: false,
+    };
+
+    fn flags(self) -> Vec<&'static str> {
+        let mut flags = Vec::new();
+        if self.file_opens {
+            flags.push("--open-cache=1s");
+        }
+        if cfg!(target_os = "linux") && self.directory_listings {
+            flags.extend(["--readdir-cache", "--skip-dir-mtime=0s"]);
+        }
+        if self.background_uploads {
+            flags.push("--writeback");
+        }
+        flags
+    }
 }
 
 #[derive(Debug)]
@@ -98,13 +135,8 @@ impl JuiceFs {
             "--no-syslog",
             "--hide-internal",
         ]);
-        if cache.file_opens {
-            command.arg("--open-cache=1s");
-        }
-        if cfg!(target_os = "linux") && cache.directory_listings {
-            command.args(["--readdir-cache", "--skip-dir-mtime=0s"]);
-        }
         command
+            .args(cache.flags())
             .arg(metadata_endpoint)
             .arg(mount_point)
             .spawn()
@@ -205,7 +237,24 @@ fn windows_drive_letter(path: &Path) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::validate_metadata_endpoint;
+    use super::{MountCache, validate_metadata_endpoint};
+
+    #[test]
+    fn mounts_cache_reads_unless_turned_off() {
+        let flags = MountCache::default().flags();
+        assert!(flags.contains(&"--open-cache=1s"));
+        assert_eq!(
+            flags.contains(&"--readdir-cache"),
+            cfg!(target_os = "linux")
+        );
+        assert!(!flags.contains(&"--writeback"));
+        assert!(MountCache::OFF.flags().is_empty());
+        let background = MountCache {
+            background_uploads: true,
+            ..MountCache::OFF
+        };
+        assert_eq!(background.flags(), ["--writeback"]);
+    }
 
     #[test]
     fn accepts_encrypted_postgres_endpoints() {

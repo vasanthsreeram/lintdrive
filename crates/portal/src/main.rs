@@ -135,7 +135,6 @@ fn app(state: Arc<Portal>) -> Router {
         .route("/assets/site-v1/lintdrive-demo.mp4", get(landing::demo))
         .route("/assets/site-v1/{file}", get(landing::asset))
         .route("/pricing", get(pricing))
-        .route("/assets/pricing.css", get(pricing_css))
         .route("/manage", get(page))
         .route("/auth/login", get(workos::login))
         .route("/auth/callback", get(workos::callback))
@@ -192,13 +191,6 @@ async fn page(State(portal): PortalState, headers: HeaderMap) -> ApiResult<Respo
 
 async fn pricing() -> impl IntoResponse {
     Html(include_str!("web/pricing.html"))
-}
-
-async fn pricing_css() -> impl IntoResponse {
-    (
-        [(header::CONTENT_TYPE, "text/css; charset=utf-8")],
-        include_str!("web/pricing.css"),
-    )
 }
 
 async fn css() -> impl IntoResponse {
