@@ -4,13 +4,22 @@ const form = element("review-form");
 const approval = element("approval");
 const approveButton = element("approve");
 const reviewButton = element("review-button");
+const fileInput = element("upload-file");
+const nameInput = element("upload-name");
+const moreFiles = element("files-more");
 let reviewedCode = "";
+let nextFilePage = null;
+let fileListRequest = 0;
 
 const messages = {
   invalid_user_code: "Enter the code in the format 0000-0000.",
   pairing_not_found: "This code has expired or was already used. Start a new connection on the device.",
-  workspace_sign_in_required: "Sign in to the Lint Labs workspace and refresh this page.",
+  workspace_sign_in_required: "Sign in to LintDrive and refresh this page.",
   device_not_found: "This connection is already gone.",
+  quota_exceeded: "This file exceeds your available storage.",
+  object_exists: "A file already uses this name. Choose a different name.",
+  object_not_found: "This file is already gone.",
+  invalid_object_name: "Choose a name with letters, numbers, periods, dashes, or underscores.",
 };
 
 function notice(message, error = false) {
@@ -19,17 +28,22 @@ function notice(message, error = false) {
   item.dataset.error = String(error);
 }
 
-async function api(path, body) {
-  const options = body === undefined ? {} : {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(body),
-  };
+async function request(path, options) {
   const response = await fetch(path, options);
   if (!response.ok) {
     const result = await response.json().catch(() => ({}));
+    if (response.status === 413) throw new Error("This file is too large for browser upload.");
     throw new Error(messages[result.error] || "The request failed. Try again.");
   }
+  return response;
+}
+
+async function api(path, body) {
+  const response = await request(path, body === undefined ? {} : {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(body),
+  });
   return response.status === 204 ? null : response.json();
 }
 
@@ -46,10 +60,102 @@ function row(title, detail) {
   return item;
 }
 
+const bytesFormatter = new Intl.NumberFormat(undefined, { maximumFractionDigits: 1 });
+
+function formatBytes(bytes) {
+  if (bytes === 0) return "0 bytes";
+  for (const [size, unit] of [[1e9, "GB"], [1e6, "MB"], [1e3, "KB"]]) {
+    if (bytes >= size) return `${bytesFormatter.format(bytes / size)} ${unit}`;
+  }
+  return `${bytesFormatter.format(bytes)} ${bytes === 1 ? "byte" : "bytes"}`;
+}
+
+function showQuota(quota) {
+  element("usage").hidden = !quota;
+  if (!quota) return;
+  element("quota-remaining").textContent = formatBytes(quota.available_bytes);
+  const meter = element("quota-meter");
+  meter.max = quota.limit_bytes;
+  meter.value = quota.limit_bytes - quota.available_bytes;
+  const reserved = quota.reserved_bytes > 0 ? ` · ${formatBytes(quota.reserved_bytes)} uploading` : "";
+  element("quota-detail").textContent =
+    `${formatBytes(quota.used_bytes)} used of ${formatBytes(quota.limit_bytes)}${reserved}`;
+}
+
+function fileNotice(message, error = false) {
+  const status = element("file-notice");
+  status.textContent = message;
+  status.dataset.error = String(error);
+}
+
+function fileUrl(name) {
+  return `/manage/api/objects/${encodeURIComponent(name)}`;
+}
+
+function fileRow(object) {
+  const entry = row(object.name, formatBytes(object.size_bytes));
+  const actions = document.createElement("div");
+  actions.className = "file-actions";
+  const download = document.createElement("a");
+  download.className = "action small";
+  download.href = fileUrl(object.name);
+  download.download = object.name;
+  download.textContent = "Download";
+  download.setAttribute("aria-label", `Download ${object.name}`);
+  const remove = document.createElement("button");
+  remove.type = "button";
+  remove.className = "small";
+  remove.textContent = "Delete";
+  remove.setAttribute("aria-label", `Delete ${object.name}`);
+  remove.addEventListener("click", async () => {
+    if (!window.confirm(`Delete ${object.name}?`)) return;
+    remove.disabled = true;
+    try {
+      await request(fileUrl(object.name), { method: "DELETE" });
+      fileNotice("File deleted.");
+    } catch (error) {
+      fileNotice(error.message, true);
+      remove.disabled = false;
+      return;
+    }
+    await refresh().catch(() => fileNotice("File deleted. Refresh to update your storage usage.", true));
+  });
+  actions.append(download, remove);
+  entry.append(actions);
+  return entry;
+}
+
+async function loadFiles(append = false) {
+  const page = append ? `?after=${encodeURIComponent(nextFilePage)}` : "";
+  const requestId = ++fileListRequest;
+  moreFiles.disabled = true;
+  try {
+    const result = await api(`/manage/api/objects${page}`);
+    if (requestId !== fileListRequest) return;
+    nextFilePage = result.next_after ?? null;
+    const entries = result.objects.map(fileRow);
+    const list = element("file-list");
+    if (append) list.append(...entries);
+    else list.replaceChildren(...entries);
+    element("file-empty").hidden = list.childElementCount > 0;
+    element("file-empty").textContent = "No files yet.";
+    moreFiles.hidden = nextFilePage === null;
+  } finally {
+    if (requestId === fileListRequest) moreFiles.disabled = false;
+  }
+}
+
 async function refresh() {
   const result = await api("/manage/api");
+  const personal = result.account_type === "personal";
+  document.body.classList.toggle("personal", personal);
   element("account").textContent = result.identity;
   element("sign-out").hidden = !result.uses_workos;
+  element("workspace-label").textContent = personal ? "Personal workspace" : "LintDrive workspace";
+  element("workspace-title").textContent = personal ? "Your drive" : "Connections";
+  element("files-card").hidden = !personal;
+  element("storage-card").hidden = personal;
+  showQuota(personal ? result.quota : null);
   element("connect-command").textContent = result.origin === "https://drive.lintlabs.org"
     ? 'lintdrive-connect connect "My device"'
     : `lintdrive-connect connect ${result.origin} "My device"`;
@@ -84,7 +190,45 @@ async function refresh() {
   const noDevices = element("devices-empty");
   noDevices.hidden = result.devices.length > 0;
   noDevices.textContent = "No devices are connected.";
+  if (personal) await loadFiles();
 }
+
+function updateUploadName() {
+  const file = fileInput.files[0];
+  element("upload-naming").hidden = !file;
+  nameInput.disabled = !file;
+  nameInput.value = file?.name ?? "";
+}
+
+fileInput.addEventListener("change", updateUploadName);
+moreFiles.addEventListener("click", () => loadFiles(true).catch((error) => fileNotice(error.message, true)));
+element("upload-form").addEventListener("submit", async (event) => {
+  event.preventDefault();
+  const file = fileInput.files[0];
+  if (!file) return;
+  const name = nameInput.value;
+  if (!/^[A-Za-z0-9._-]{1,100}$/.test(name) || name === "." || name === "..") {
+    fileNotice("Choose a name with letters, numbers, periods, dashes, or underscores.", true);
+    nameInput.focus();
+    return;
+  }
+  const uploadButton = element("upload-button");
+  uploadButton.disabled = fileInput.disabled = nameInput.disabled = true;
+  fileNotice(`Uploading ${name}…`);
+  try {
+    await request(fileUrl(name), { method: "PUT", body: file });
+    fileInput.value = "";
+    fileNotice(`Uploaded ${name}.`);
+  } catch (error) {
+    fileNotice(error.message, true);
+    return;
+  } finally {
+    uploadButton.disabled = fileInput.disabled = false;
+    if (fileInput.files.length === 0) updateUploadName();
+    else nameInput.disabled = false;
+  }
+  await refresh().catch(() => fileNotice("Upload complete. Refresh to update your storage usage.", true));
+});
 
 form.addEventListener("submit", async (event) => {
   event.preventDefault();

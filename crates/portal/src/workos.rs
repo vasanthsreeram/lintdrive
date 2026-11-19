@@ -27,6 +27,7 @@ pub struct WorkOs {
     client_id: String,
     api_key: Option<String>,
     approvers: Vec<String>,
+    google_sign_in: bool,
     http: reqwest::Client,
 }
 
@@ -72,6 +73,7 @@ impl WorkOs {
                 .ok()
                 .filter(|key| !key.is_empty()),
             approvers,
+            google_sign_in: env::var("LINTDRIVE_GOOGLE_SIGN_IN").as_deref() == Ok("1"),
             http: reqwest::Client::builder()
                 .timeout(Duration::from_secs(12))
                 .redirect(reqwest::redirect::Policy::none())
@@ -81,6 +83,10 @@ impl WorkOs {
 
     pub fn allows(&self, email: &str) -> bool {
         self.approvers.iter().any(|operator| operator == email)
+    }
+
+    pub fn google_sign_in(&self) -> bool {
+        self.google_sign_in
     }
 
     async fn exchange(&self, code: &str, verifier: &str) -> ApiResult<AuthenticatedUser> {
@@ -193,11 +199,28 @@ fn set_cookie(portal: &Portal, response: &mut Response, name: &'static str, valu
 #[derive(Deserialize)]
 pub struct Login {
     mode: Option<String>,
+    provider: Option<LoginProvider>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "lowercase")]
+enum LoginProvider {
+    Google,
 }
 
 pub async fn login(State(portal): PortalState, Query(login): Query<Login>) -> ApiResult<Response> {
     let workos = configured(&portal)?;
     let signup = login.mode.as_deref() == Some("signup");
+    let provider = match login.provider {
+        Some(LoginProvider::Google) if workos.google_sign_in() => "GoogleOAuth",
+        Some(LoginProvider::Google) => {
+            return Err(ApiError::new(
+                StatusCode::NOT_FOUND,
+                "google_sign_in_unavailable",
+            ));
+        }
+        None => "authkit",
+    };
     let state = random_hex::<32>();
     let verifier = random_hex::<32>();
     let challenge = URL_SAFE_NO_PAD.encode(Sha256::digest(verifier.as_bytes()));
@@ -208,12 +231,15 @@ pub async fn login(State(portal): PortalState, Query(login): Query<Login>) -> Ap
         ("client_id", workos.client_id.as_str()),
         ("redirect_uri", &callback),
         ("response_type", "code"),
-        ("provider", "authkit"),
+        ("provider", provider),
         ("state", &state),
         ("code_challenge", &challenge),
         ("code_challenge_method", "S256"),
-        ("screen_hint", if signup { "sign-up" } else { "sign-in" }),
     ]);
+    if provider == "authkit" {
+        url.query_pairs_mut()
+            .append_pair("screen_hint", if signup { "sign-up" } else { "sign-in" });
+    }
     let mut response = Redirect::to(url.as_str()).into_response();
     set_cookie(
         &portal,

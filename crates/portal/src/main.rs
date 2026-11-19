@@ -12,7 +12,7 @@ use axum::{
     extract::{DefaultBodyLimit, Path, State},
     http::{HeaderMap, HeaderValue, StatusCode, header},
     middleware::{self, Next},
-    response::{Html, IntoResponse, Redirect, Response},
+    response::{Html, IntoResponse, Response},
     routing::{get, post},
 };
 use connections::{Connections, Exchange};
@@ -118,7 +118,7 @@ async fn main() -> Result<(), Box<dyn Error>> {
     });
 
     let app = Router::new()
-        .route("/", get(|| async { Redirect::to("/manage") }))
+        .route("/", get(landing))
         .route("/manage", get(page))
         .route("/auth/login", get(workos::login))
         .route("/auth/callback", get(workos::callback))
@@ -148,19 +148,30 @@ async fn main() -> Result<(), Box<dyn Error>> {
     Ok(())
 }
 
-async fn page(State(portal): PortalState, headers: HeaderMap) -> ApiResult<Html<&'static str>> {
-    if matches!(portal.auth, BrowserAuth::WorkOs(_)) {
+async fn landing() -> Html<&'static str> {
+    Html(include_str!("web/landing.html"))
+}
+
+async fn page(State(portal): PortalState, headers: HeaderMap) -> ApiResult<Response> {
+    if let BrowserAuth::WorkOs(workos) = &portal.auth {
         match operator(&portal, &headers).await {
             Ok(_) => {}
             Err(ApiError(StatusCode::UNAUTHORIZED, _)) => {
-                return Ok(Html(include_str!("web/sign-in.html")));
+                let google = if workos.google_sign_in() {
+                    r#"<a class="action account-option" href="/auth/login?provider=google">Continue with Google</a>"#
+                } else {
+                    ""
+                };
+                let page =
+                    include_str!("web/sign-in.html").replace("<!-- google-sign-in -->", google);
+                return Ok(Html(page).into_response());
             }
             Err(error) => return Err(error),
         }
     } else {
         operator(&portal, &headers).await?;
     }
-    Ok(Html(include_str!("web/index.html")))
+    Ok(Html(include_str!("web/index.html")).into_response())
 }
 
 async fn css() -> impl IntoResponse {
