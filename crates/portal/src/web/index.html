@@ -41,7 +41,8 @@
         <form id="upload-form" class="upload-form">
           <div>
             <label for="upload-file">Choose a file</label>
-            <input id="upload-file" type="file" required>
+            <input id="upload-file" type="file" aria-describedby="upload-limit" required>
+            <p id="upload-limit" class="field-hint" hidden></p>
           </div>
           <div id="upload-naming" class="upload-naming" hidden>
             <label for="upload-name">Save as</label>

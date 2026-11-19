@@ -10,6 +10,7 @@ const moreFiles = element("files-more");
 let reviewedCode = "";
 let nextFilePage = null;
 let fileListRequest = 0;
+let uploadLimit = null;
 
 const messages = {
   invalid_user_code: "Enter the code in the format 0000-0000.",
@@ -156,6 +157,11 @@ async function refresh() {
   element("files-card").hidden = !personal;
   element("storage-card").hidden = personal;
   showQuota(personal ? result.quota : null);
+  uploadLimit = personal && Number.isSafeInteger(result.upload_limit_bytes) && result.upload_limit_bytes > 0
+    ? result.upload_limit_bytes
+    : null;
+  element("upload-limit").hidden = uploadLimit === null;
+  element("upload-limit").textContent = uploadLimit === null ? "" : `Up to ${formatBytes(uploadLimit)} per upload.`;
   element("connect-command").textContent = result.origin === "https://drive.lintlabs.org"
     ? 'lintdrive-connect connect "My device"'
     : `lintdrive-connect connect ${result.origin} "My device"`;
@@ -206,6 +212,11 @@ element("upload-form").addEventListener("submit", async (event) => {
   event.preventDefault();
   const file = fileInput.files[0];
   if (!file) return;
+  if (uploadLimit !== null && file.size > uploadLimit) {
+    fileNotice(`Choose a file of ${formatBytes(uploadLimit)} or less.`, true);
+    fileInput.focus();
+    return;
+  }
   const name = nameInput.value;
   if (!/^[A-Za-z0-9._-]{1,100}$/.test(name) || name === "." || name === "..") {
     fileNotice("Choose a name with letters, numbers, periods, dashes, or underscores.", true);
