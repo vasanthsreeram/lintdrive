@@ -1,0 +1,11 @@
+[package]
+name = "lintdrive-desktop"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+eframe = { version = "0.33.3", default-features = false, features = ["accesskit", "default_fonts", "glow", "wayland", "x11"] }
+lintdrive-core = { path = "../core" }
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"

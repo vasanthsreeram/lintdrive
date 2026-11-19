@@ -1,0 +1,11 @@
+[package]
+name = "lintdrive-mcp"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+cap-fs-ext = "4"
+cap-std = "4"
+rmcp = { version = "3.6", features = ["transport-io"] }
+serde = { version = "1", features = ["derive"] }
+tokio = { version = "1", features = ["macros", "rt"] }
