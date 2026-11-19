@@ -1,4 +1,4 @@
-use std::{env, error::Error, io, path::Path, sync::Arc, time::Duration};
+use std::{env, error::Error, io, sync::Arc, time::Duration};
 
 use axum::{
     body::Body,
@@ -137,6 +137,24 @@ fn value(key: &str) -> Result<String, Box<dyn Error>> {
     Ok(value)
 }
 
+#[cfg(unix)]
+fn postgres_socket_config(socket: &str) -> Result<Config, Box<dyn Error>> {
+    if !std::path::Path::new(socket).is_absolute() {
+        return Err("The personal-storage database requires an absolute Unix socket path.".into());
+    }
+    let mut config = Config::new();
+    config.host_path(socket);
+    Ok(config)
+}
+
+#[cfg(not(unix))]
+fn postgres_socket_config(_socket: &str) -> Result<Config, Box<dyn Error>> {
+    Err(
+        "LINTDRIVE_TENANT_PG_SOCKET requires a Unix portal host for peer-authenticated PostgreSQL."
+            .into(),
+    )
+}
+
 impl Tenants {
     #[cfg(test)]
     pub fn test_database(&self) -> &Pool {
@@ -147,17 +165,10 @@ impl Tenants {
         if env::var_os("LINTDRIVE_TENANT_PG_SOCKET").is_none() {
             return Ok(None);
         }
-        let socket = value("LINTDRIVE_TENANT_PG_SOCKET")?;
-        if !Path::new(&socket).is_absolute() {
-            return Err(
-                "The personal-storage database requires an absolute Unix socket path.".into(),
-            );
-        }
+        let mut config = postgres_socket_config(&value("LINTDRIVE_TENANT_PG_SOCKET")?)?;
         let port = env::var("LINTDRIVE_TENANT_PG_PORT")
             .map_or_else(|_| Ok(5432), |port| port.parse::<u16>())?;
-        let mut config = Config::new();
         config
-            .host_path(socket)
             .port(port)
             .connect_timeout(Duration::from_secs(5))
             .user(&value("LINTDRIVE_TENANT_PG_USER")?)
@@ -640,5 +651,30 @@ impl ObjectStore {
         } else {
             Err(unavailable())
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::postgres_socket_config;
+
+    #[cfg(unix)]
+    #[test]
+    fn personal_database_uses_only_a_unix_socket() {
+        use std::path::Path;
+        use tokio_postgres::config::Host;
+
+        assert!(postgres_socket_config("localhost").is_err());
+        let config = postgres_socket_config("/var/run/postgresql").unwrap();
+        assert!(
+            matches!(config.get_hosts(), [Host::Unix(path)] if path == Path::new("/var/run/postgresql"))
+        );
+    }
+
+    #[cfg(not(unix))]
+    #[test]
+    fn personal_database_reports_its_unix_host_requirement() {
+        let error = postgres_socket_config(r"C:\postgresql").unwrap_err();
+        assert!(error.to_string().contains("requires a Unix portal host"));
     }
 }
