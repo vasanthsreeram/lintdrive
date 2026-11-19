@@ -10,8 +10,11 @@ use axum::{
 const CACHE: &str = "public, max-age=3600";
 const DEMO: &[u8] = include_bytes!("web/site/lintdrive-demo.mp4");
 
-pub async fn page() -> Html<&'static str> {
-    Html(include_str!("web/landing.html"))
+pub async fn page() -> impl IntoResponse {
+    (
+        [(header::CACHE_CONTROL, "no-store, no-transform")],
+        Html(include_str!("web/landing.html")),
+    )
 }
 
 pub async fn asset(Path(file): Path<String>) -> Response {
