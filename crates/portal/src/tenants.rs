@@ -30,8 +30,10 @@ const UPLOAD_TIMEOUT: Duration = Duration::from_secs(600);
 const READ_TIMEOUT: Duration = Duration::from_secs(600);
 const CLEANUP_TIMEOUT: Duration = Duration::from_secs(10);
 const PROXIED_UPLOAD_LIFETIME: Duration = Duration::from_secs(15 * 60);
-/// A direct upload keeps its reservation, and its part links stay valid, for this long.
-const DIRECT_UPLOAD_LIFETIME: Duration = Duration::from_secs(24 * 60 * 60);
+/// A direct upload holds its reservation this long past the client's last renewal.
+const DIRECT_UPLOAD_LIFETIME: Duration = Duration::from_secs(60 * 60);
+/// Part links outlive any renewed reservation, which bounds one upload to a day.
+const DIRECT_LINK_LIFETIME: Duration = Duration::from_secs(24 * 60 * 60);
 /// R2 requires equal parts of at least 5 MiB, except for the last one.
 const DIRECT_PART_BYTES: u64 = 64 * 1024 * 1024;
 /// One page of a parts listing, so a completed upload is always checked in full.
@@ -675,6 +677,27 @@ impl Tenants {
         Ok(StatusCode::CREATED)
     }
 
+    /// Extends the reservation of an upload whose client is still sending.
+    pub async fn renew_upload(&self, id: &str, upload: &str) -> ApiResult<StatusCode> {
+        let updated = self
+            .db
+            .get()
+            .await
+            .map_err(|_| unavailable())?
+            .execute(
+                "UPDATE lintdrive_objects SET expires_at = now() + make_interval(secs => $3)
+                 WHERE account_id = $1 AND blob_id = $2 AND state = 'uploading'
+                   AND part_bytes IS NOT NULL AND expires_at > now()",
+                &[&id, &upload, &DIRECT_UPLOAD_LIFETIME.as_secs_f64()],
+            )
+            .await
+            .map_err(|_| unavailable())?;
+        if updated != 1 {
+            return Err(upload_not_found());
+        }
+        Ok(StatusCode::NO_CONTENT)
+    }
+
     pub async fn abort_upload(&self, id: &str, upload: &str) -> ApiResult<StatusCode> {
         let updated = self
             .db
@@ -946,7 +969,7 @@ impl ObjectStore {
             .upload_part(Some(&self.credentials), key, number, upload_id);
         part.headers_mut()
             .insert("content-length", bytes.to_string());
-        part.sign(DIRECT_UPLOAD_LIFETIME).into()
+        part.sign(DIRECT_LINK_LIFETIME).into()
     }
 
     /// The parts the bucket holds for an upload, or `None` once it is gone.

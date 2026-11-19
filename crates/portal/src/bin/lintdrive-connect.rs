@@ -276,7 +276,7 @@ async fn put_in_parts(
         return Ok(false);
     }
     let upload: DirectUpload = started.error_for_status()?.json().await?;
-    let finished = async {
+    let sending = async {
         let parts = upload
             .parts
             .iter()
@@ -309,8 +309,25 @@ async fn put_in_parts(
             .await?
             .error_for_status()?;
         Ok::<_, Box<dyn Error>>(())
-    }
-    .await;
+    };
+    tokio::pin!(sending);
+    // The portal holds the space only while this client keeps renewing it.
+    let mut renewal = tokio::time::interval(Duration::from_secs(300));
+    renewal.tick().await;
+    let finished = loop {
+        tokio::select! {
+            finished = &mut sending => break finished,
+            _ = renewal.tick() => {
+                let _ = http
+                    .post(upload_url(origin, store, &[&upload.id, "renew"])?)
+                    .timeout(Duration::from_secs(8))
+                    .bearer_auth(token)
+                    .send()
+                    .await;
+            }
+            _ = tokio::signal::ctrl_c() => break Err("Upload canceled.".into()),
+        }
+    };
     if finished.is_err() {
         // Release the reserved space now instead of when the upload expires.
         let _ = http

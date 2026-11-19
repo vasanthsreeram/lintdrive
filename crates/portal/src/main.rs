@@ -166,6 +166,11 @@ fn app(state: Arc<Portal>) -> Router {
             "/manage/api/uploads/{upload}/complete",
             post(complete_personal_upload),
         )
+        .route(
+            "/manage/api/uploads/{upload}/renew",
+            post(renew_personal_upload),
+        )
+        .route("/api/uploads/{store}/{upload}/renew", post(renew_upload))
         .route("/api/uploads/{store}", post(start_upload))
         .route(
             "/api/uploads/{store}/{upload}",
@@ -474,6 +479,29 @@ async fn complete_upload(
     let id = device_account(&portal, &headers, &store)?;
     tenant_storage(&portal)?
         .complete_upload(&id, upload_id(&upload)?)
+        .await
+}
+
+async fn renew_upload(
+    State(portal): PortalState,
+    headers: HeaderMap,
+    Path((store, upload)): Path<(String, String)>,
+) -> ApiResult<StatusCode> {
+    let id = device_account(&portal, &headers, &store)?;
+    tenant_storage(&portal)?
+        .renew_upload(&id, upload_id(&upload)?)
+        .await
+}
+
+async fn renew_personal_upload(
+    State(portal): PortalState,
+    headers: HeaderMap,
+    Path(upload): Path<String>,
+) -> ApiResult<StatusCode> {
+    check_origin(&portal, &headers)?;
+    let id = personal_account(&portal, &headers).await?;
+    tenant_storage(&portal)?
+        .renew_upload(&id, upload_id(&upload)?)
         .await
 }
 
