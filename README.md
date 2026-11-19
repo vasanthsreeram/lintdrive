@@ -1,56 +1,72 @@
-# LintDrive
+<picture>
+  <source media="(max-width: 600px)" srcset="docs/assets/lintdrive-cover-mobile.webp">
+  <img src="docs/assets/lintdrive-cover.webp" alt="LintDrive, printed on a translucent orange file folder holding paper and aluminum sheets against a blue backdrop." width="1680">
+</picture>
 
-Storage for humans and AI agents. Pair a device with your private workspace, mount a shared volume on your desktop, or give an agent read access to one folder.
+# File storage for people and AI agents
 
-![LintDrive. A sculpted stack of storage layers opens and closes.](docs/assets/lintdrive.gif)
+Move files between your browser and terminal in a private 20 GB workspace. Mount a shared drive on your desktop, or choose a local folder for an agent to read.
 
-## Choose how to connect
+**[Open workspace](https://drive.lintlabs.org/manage)** &nbsp;·&nbsp; [Agents](#give-an-agent-a-folder) &nbsp;·&nbsp; [Desktop](#mount-a-shared-drive)
 
-| Interface | What you can do | Where your files live |
-| --- | --- | --- |
-| Web + CLI | Manage your account, approve devices in the browser and transfer files from a terminal. | A private 20 GB hosted workspace backed by Cloudflare R2. |
-| Desktop | Mount a shared volume on macOS, Windows or Linux and open files in your usual tools. | An operator-managed JuiceFS volume, or a local development volume. |
-| MCP | Let an agent list a directory and read UTF-8 files through a local stdio process. | A folder you select, including a mounted volume or one of its subdirectories. |
+## Put this README on your drive
 
-## Pair your first device
-
-Create or sign in to your [LintDrive account](https://drive.lintlabs.org). With stable Rust installed, run these commands from a checkout of this repository.
+From the repository root, install the CLI with stable Rust and pair your computer.
 
 ```sh
 cargo install --locked --path crates/portal --bin lintdrive-connect
 lintdrive-connect connect "My laptop"
 ```
 
-Review the device name in the browser and approve the connection. In the connected shell, try a round trip with a small file named `notes.txt` in your current directory.
+Open the link the CLI prints, sign in or create an account, then approve **My laptop**. In the connected shell, upload this README and download a copy.
 
 ```sh
 lintdrive-connect stores
-lintdrive-connect put personal notes.txt ./notes.txt
-lintdrive-connect get personal notes.txt ./downloaded-notes.txt
+lintdrive-connect put personal readme.md README.md
+lintdrive-connect get personal readme.md copy.md
 ```
+
+The web app now lists `readme.md`, and `copy.md` is on disk. Type `exit` to disconnect. If you repeat the example, choose fresh names for both files.
 
 ## Give an agent a folder
 
-Build the server with `cargo build --locked -p lintdrive-mcp`. In your MCP client's stdio configuration, point the command at the binary and choose the directory it can read.
+The local Model Context Protocol (MCP) server exposes two read-only tools over stdio. `list_directory` lists up to 200 entries and `read_file` returns up to 128 KiB of UTF-8 text. Here it is reading this repository’s `crates/core` directory.
+
+<picture>
+  <source media="(prefers-reduced-motion: reduce)" srcset="docs/assets/mcp-trace.png">
+  <img src="docs/assets/mcp-trace.gif" alt="MCP trace. list_directory finds Cargo.toml and src in crates/core. read_file opens Cargo.toml and returns the lintdrive-core package manifest." width="640">
+</picture>
+
+Build the server from the repository root.
+
+```sh
+cargo build --locked -p lintdrive-mcp
+```
+
+In your MCP client’s stdio configuration, use absolute paths to the binary and the folder you want to share. Choose a local directory or a directory on a mounted volume.
 
 ```json
 {
   "mcpServers": {
     "lintdrive": {
       "command": "/absolute/path/to/lintdrive/target/debug/lintdrive-mcp",
-      "env": { "LINTDRIVE_SHARED_FOLDER": "/absolute/path/to/shared-folder" }
+      "env": {
+        "LINTDRIVE_SHARED_FOLDER": "/absolute/path/to/lintdrive/crates/core"
+      }
     }
   }
 }
 ```
 
-The server exposes two tools. `list_directory` returns up to 200 entries and `read_file` reads up to 128 KiB of UTF-8 text. Browsable file version history is planned.
+## Mount a shared drive
 
-## Project guide
+Open an operator-managed JuiceFS volume in your file manager on macOS, Windows or Linux. Start with the [desktop prerequisites](docs/setup.md#start-the-desktop-app).
 
-- [Try a local desktop volume](docs/setup.md#local-development-volume) with SQLite and a local object store.
-- [Configure a shared mount](docs/setup.md#shared-postgres-and-r2-volume) with PostgreSQL metadata and R2 file storage.
-- [Run the portal](docs/setup.md#portal-preview-and-deployment) or [configure personal storage](docs/setup.md#personal-storage-rollout).
-- [Contribute](CONTRIBUTING.md) to the Rust workspace.
+- [Try a local volume](docs/setup.md#local-development-volume) with SQLite metadata and files on your own disk.
+- [Mount a shared volume](docs/setup.md#shared-postgres-and-r2-volume) with PostgreSQL metadata and Cloudflare R2 object storage.
 
-LintDrive-authored code is available under the [MIT License](LICENSE). JuiceFS Community Edition is separately licensed under [Apache 2.0](https://github.com/juicedata/juicefs/blob/main/LICENSE). Other dependencies retain their respective licenses.
+## Run or contribute to LintDrive
+
+[Run the portal locally](docs/setup.md#portal-preview-and-deployment), [configure R2-backed personal workspaces](docs/setup.md#personal-storage-rollout), or [contribute to the Rust workspace](CONTRIBUTING.md). Browsable file version history is planned.
+
+LintDrive code is available under the [MIT License](LICENSE). JuiceFS Community Edition uses [Apache 2.0](https://github.com/juicedata/juicefs/blob/main/LICENSE). Other dependencies retain their respective licenses.
