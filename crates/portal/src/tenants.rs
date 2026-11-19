@@ -167,6 +167,7 @@ impl Tenants {
     }
 
     async fn start(db: Pool, objects: ObjectStore) -> Result<Self, Box<dyn Error>> {
+        objects.probe().await?;
         db.get()
             .await?
             .batch_execute(include_str!("tenants.sql"))
@@ -518,6 +519,26 @@ impl ObjectStore {
             bucket: Arc::new(bucket),
             credentials: Arc::new(credentials),
         })
+    }
+
+    async fn probe(&self) -> Result<(), &'static str> {
+        let url = self
+            .bucket
+            .head_bucket(Some(&self.credentials))
+            .sign(CLEANUP_TIMEOUT);
+        let response = self
+            .http
+            .head(url)
+            .timeout(CLEANUP_TIMEOUT)
+            .send()
+            .await
+            .map_err(|_| "Could not verify the private R2 bucket.")?;
+        if !response.status().is_success() {
+            return Err(
+                "The personal-storage runtime could not authenticate to its private R2 bucket.",
+            );
+        }
+        Ok(())
     }
 
     async fn get(&self, key: &str) -> ApiResult<reqwest::Response> {
