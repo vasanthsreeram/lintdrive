@@ -1,6 +1,7 @@
 mod access;
 mod connections;
 mod storage;
+mod tenants;
 mod workos;
 
 use std::{env, error::Error, net::SocketAddr, path::PathBuf, sync::Arc};
@@ -9,16 +10,17 @@ use access::Access;
 use axum::{
     Json, Router,
     body::Body,
-    extract::{DefaultBodyLimit, Path, State},
+    extract::{DefaultBodyLimit, Path, Query, State},
     http::{HeaderMap, HeaderValue, StatusCode, header},
     middleware::{self, Next},
     response::{Html, IntoResponse, Response},
     routing::{get, post},
 };
-use connections::{Connections, Exchange};
+use connections::{Connections, Exchange, Identity};
 use serde::Deserialize;
 use serde_json::json;
 use storage::Storage;
+use tenants::Tenants;
 use url::Url;
 
 struct Portal {
@@ -26,6 +28,7 @@ struct Portal {
     auth: BrowserAuth,
     devices: Connections,
     storage: Storage,
+    tenants: Option<Tenants>,
 }
 
 enum BrowserAuth {
@@ -115,9 +118,17 @@ async fn main() -> Result<(), Box<dyn Error>> {
         auth,
         devices: Connections::open(&registry)?,
         storage: Storage::new(&env::var("LINTDRIVE_STORES").unwrap_or_else(|_| "[]".to_owned()))?,
+        tenants: Tenants::from_env().await?,
     });
 
-    let app = Router::new()
+    let listener = tokio::net::TcpListener::bind(bind).await?;
+    println!("LintDrive portal listening on http://{bind}");
+    axum::serve(listener, app(state)).await?;
+    Ok(())
+}
+
+fn app(state: Arc<Portal>) -> Router {
+    Router::new()
         .route("/", get(landing))
         .route("/manage", get(page))
         .route("/auth/login", get(workos::login))
@@ -134,6 +145,13 @@ async fn main() -> Result<(), Box<dyn Error>> {
         .route("/manage/api/review", post(review))
         .route("/manage/api/approve", post(approve))
         .route("/manage/api/devices/{id}/revoke", post(revoke))
+        .route("/manage/api/objects", get(list_personal_objects))
+        .route(
+            "/manage/api/objects/{name}",
+            get(read_personal_object)
+                .put(write_personal_object)
+                .delete(delete_personal_object),
+        )
         .route("/api/storage", get(list_storage))
         .route(
             "/api/storage/{store}/{name}",
@@ -141,11 +159,7 @@ async fn main() -> Result<(), Box<dyn Error>> {
         )
         .layer(DefaultBodyLimit::max(4096))
         .layer(middleware::from_fn(security_headers))
-        .with_state(state);
-    let listener = tokio::net::TcpListener::bind(bind).await?;
-    println!("LintDrive portal listening on http://{bind}");
-    axum::serve(listener, app).await?;
-    Ok(())
+        .with_state(state)
 }
 
 async fn landing() -> Html<&'static str> {
@@ -154,7 +168,7 @@ async fn landing() -> Html<&'static str> {
 
 async fn page(State(portal): PortalState, headers: HeaderMap) -> ApiResult<Response> {
     if let BrowserAuth::WorkOs(workos) = &portal.auth {
-        match operator(&portal, &headers).await {
+        match browser_identity(&portal, &headers).await {
             Ok(_) => {}
             Err(ApiError(StatusCode::UNAUTHORIZED, _)) => {
                 let google = if workos.google_sign_in() {
@@ -169,7 +183,7 @@ async fn page(State(portal): PortalState, headers: HeaderMap) -> ApiResult<Respo
             Err(error) => return Err(error),
         }
     } else {
-        operator(&portal, &headers).await?;
+        browser_identity(&portal, &headers).await?;
     }
     Ok(Html(include_str!("web/index.html")).into_response())
 }
@@ -199,14 +213,24 @@ async fn status(
     State(portal): PortalState,
     headers: HeaderMap,
 ) -> ApiResult<Json<serde_json::Value>> {
-    let identity = operator(&portal, &headers).await?;
+    let identity = browser_identity(&portal, &headers).await?;
+    let (account_type, storage, quota) = match identity.account_id.as_deref() {
+        Some(id) => (
+            "personal",
+            tenants::store_list(),
+            Some(tenant_storage(&portal)?.quota(id).await?),
+        ),
+        None => ("operator", json!(portal.storage.list()), None),
+    };
     Ok(Json(json!({
-        "identity": identity,
+        "identity": identity.email,
+        "account_type": account_type,
+        "quota": quota,
         "preview": matches!(portal.auth, BrowserAuth::Preview),
         "uses_workos": matches!(portal.auth, BrowserAuth::WorkOs(_)),
         "origin": portal.public_origin,
-        "devices": portal.devices.list()?,
-        "storage": portal.storage.list()
+        "devices": portal.devices.list(&identity)?,
+        "storage": storage
     })))
 }
 
@@ -291,7 +315,7 @@ async fn review(
     Json(request): Json<UserCode>,
 ) -> ApiResult<Json<serde_json::Value>> {
     check_origin(&portal, &headers)?;
-    operator(&portal, &headers).await?;
+    browser_identity(&portal, &headers).await?;
     let label = portal
         .devices
         .review(&normalize_code(&request.user_code)?)?
@@ -305,7 +329,7 @@ async fn approve(
     Json(request): Json<UserCode>,
 ) -> ApiResult<StatusCode> {
     check_origin(&portal, &headers)?;
-    let identity = operator(&portal, &headers).await?;
+    let identity = browser_identity(&portal, &headers).await?;
     if !portal
         .devices
         .approve(&normalize_code(&request.user_code)?, &identity)?
@@ -321,8 +345,8 @@ async fn revoke(
     Path(id): Path<String>,
 ) -> ApiResult<StatusCode> {
     check_origin(&portal, &headers)?;
-    operator(&portal, &headers).await?;
-    if !portal.devices.revoke(&id)? {
+    let identity = browser_identity(&portal, &headers).await?;
+    if !portal.devices.revoke(&id, &identity)? {
         return Err(ApiError::new(StatusCode::NOT_FOUND, "device_not_found"));
     }
     Ok(StatusCode::NO_CONTENT)
@@ -332,8 +356,13 @@ async fn list_storage(
     State(portal): PortalState,
     headers: HeaderMap,
 ) -> ApiResult<Json<serde_json::Value>> {
-    service(&portal, &headers)?;
-    Ok(Json(json!({"storage":portal.storage.list()})))
+    let identity = service(&portal, &headers)?;
+    let storage = if identity.account_id.is_some() {
+        tenants::store_list()
+    } else {
+        json!(portal.storage.list())
+    };
+    Ok(Json(json!({"storage":storage})))
 }
 
 async fn read_object(
@@ -341,8 +370,13 @@ async fn read_object(
     headers: HeaderMap,
     Path((store, name)): Path<(String, String)>,
 ) -> ApiResult<Response> {
-    service(&portal, &headers)?;
-    portal.storage.get(&store, &name).await
+    match service(&portal, &headers)?.account_id.as_deref() {
+        Some(id) => {
+            tenants::personal_storage(&store)?;
+            tenant_storage(&portal)?.get(id, &name).await
+        }
+        None => portal.storage.get(&store, &name).await,
+    }
 }
 
 async fn write_object(
@@ -351,22 +385,95 @@ async fn write_object(
     Path((store, name)): Path<(String, String)>,
     body: Body,
 ) -> ApiResult<StatusCode> {
-    service(&portal, &headers)?;
-    portal.storage.put(&store, &name, &headers, body).await
+    match service(&portal, &headers)?.account_id.as_deref() {
+        Some(id) => {
+            tenants::personal_storage(&store)?;
+            tenant_storage(&portal)?
+                .put(id, &name, &headers, body)
+                .await
+        }
+        None => portal.storage.put(&store, &name, &headers, body).await,
+    }
+}
+
+#[derive(Deserialize)]
+struct ObjectListQuery {
+    #[serde(default)]
+    after: String,
+}
+
+async fn list_personal_objects(
+    State(portal): PortalState,
+    headers: HeaderMap,
+    Query(query): Query<ObjectListQuery>,
+) -> ApiResult<Json<tenants::ObjectPage>> {
+    let id = personal_account(&portal, &headers).await?;
+    Ok(Json(
+        tenant_storage(&portal)?.list(&id, &query.after).await?,
+    ))
+}
+
+async fn read_personal_object(
+    State(portal): PortalState,
+    headers: HeaderMap,
+    Path(name): Path<String>,
+) -> ApiResult<Response> {
+    let id = personal_account(&portal, &headers).await?;
+    tenant_storage(&portal)?.get(&id, &name).await
+}
+
+async fn write_personal_object(
+    State(portal): PortalState,
+    headers: HeaderMap,
+    Path(name): Path<String>,
+    body: Body,
+) -> ApiResult<StatusCode> {
+    check_origin(&portal, &headers)?;
+    let id = personal_account(&portal, &headers).await?;
+    tenant_storage(&portal)?
+        .put(&id, &name, &headers, body)
+        .await
+}
+
+async fn delete_personal_object(
+    State(portal): PortalState,
+    headers: HeaderMap,
+    Path(name): Path<String>,
+) -> ApiResult<StatusCode> {
+    check_origin(&portal, &headers)?;
+    let id = personal_account(&portal, &headers).await?;
+    tenant_storage(&portal)?.delete(&id, &name).await
+}
+
+async fn personal_account(portal: &Portal, headers: &HeaderMap) -> ApiResult<String> {
+    browser_identity(portal, headers)
+        .await?
+        .account_id
+        .ok_or(ApiError::new(
+            StatusCode::FORBIDDEN,
+            "personal_account_required",
+        ))
+}
+
+fn tenant_storage(portal: &Portal) -> ApiResult<&Tenants> {
+    portal.tenants.as_ref().ok_or(ApiError::new(
+        StatusCode::SERVICE_UNAVAILABLE,
+        "personal_storage_unavailable",
+    ))
 }
 
 fn valid_token(token: &str) -> bool {
     token.len() == 64 && token.bytes().all(|byte| byte.is_ascii_hexdigit())
 }
 
-fn service(portal: &Portal, headers: &HeaderMap) -> ApiResult<()> {
-    if !portal.devices.valid(bearer(headers)?)? {
-        return Err(ApiError::new(
+fn service(portal: &Portal, headers: &HeaderMap) -> ApiResult<Identity> {
+    portal
+        .devices
+        .device_identity(bearer(headers)?)?
+        .ok_or(ApiError::new(
             StatusCode::UNAUTHORIZED,
             "device_sign_in_required",
-        ));
-    }
-    Ok(())
+        ))
 }
 
 fn bearer(headers: &HeaderMap) -> ApiResult<&str> {
@@ -386,14 +493,17 @@ async fn disconnect(State(portal): PortalState, headers: HeaderMap) -> ApiResult
     Ok(StatusCode::NO_CONTENT)
 }
 
-async fn operator(portal: &Portal, headers: &HeaderMap) -> ApiResult<String> {
+async fn browser_identity(portal: &Portal, headers: &HeaderMap) -> ApiResult<Identity> {
     let identity = match &portal.auth {
-        BrowserAuth::Cloudflare(access) => access.operator(headers).await,
+        BrowserAuth::Cloudflare(access) => access.operator(headers).await.map(Identity::operator),
         BrowserAuth::WorkOs(workos) => match workos::session_cookie(portal, headers) {
-            Some(token) => portal
-                .devices
-                .browser_identity(token)?
-                .filter(|email| workos.allows(email)),
+            Some(token) => portal.devices.browser_identity(token)?.filter(|identity| {
+                if identity.account_id.is_some() {
+                    portal.tenants.is_some()
+                } else {
+                    workos.allows(&identity.email)
+                }
+            }),
             None => None,
         },
         BrowserAuth::Preview
@@ -402,7 +512,7 @@ async fn operator(portal: &Portal, headers: &HeaderMap) -> ApiResult<String> {
                 .and_then(|value| value.to_str().ok())
                 == portal.public_origin.strip_prefix("http://") =>
         {
-            Some("Local preview".to_owned())
+            Some(Identity::operator("Local preview".to_owned()))
         }
         BrowserAuth::Preview => None,
     };

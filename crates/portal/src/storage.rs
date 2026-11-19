@@ -98,20 +98,7 @@ impl Storage {
         body: Body,
     ) -> ApiResult<StatusCode> {
         let target = self.target(store, name)?;
-        let expected = headers
-            .get(header::CONTENT_LENGTH)
-            .and_then(|value| value.to_str().ok())
-            .and_then(|value| value.parse::<u64>().ok())
-            .ok_or(ApiError::new(
-                StatusCode::LENGTH_REQUIRED,
-                "content_length_required",
-            ))?;
-        if expected > MAX_OBJECT_BYTES {
-            return Err(ApiError::new(
-                StatusCode::PAYLOAD_TOO_LARGE,
-                "object_too_large",
-            ));
-        }
+        let expected = expected_upload_size(headers)?;
         let _permit = self
             .writes
             .try_acquire()
@@ -161,7 +148,25 @@ impl Storage {
     }
 }
 
-fn valid_name(name: &str) -> bool {
+pub(crate) fn expected_upload_size(headers: &HeaderMap) -> ApiResult<u64> {
+    let expected = headers
+        .get(header::CONTENT_LENGTH)
+        .and_then(|value| value.to_str().ok())
+        .and_then(|value| value.parse::<u64>().ok())
+        .ok_or(ApiError::new(
+            StatusCode::LENGTH_REQUIRED,
+            "content_length_required",
+        ))?;
+    if expected > MAX_OBJECT_BYTES {
+        return Err(ApiError::new(
+            StatusCode::PAYLOAD_TOO_LARGE,
+            "object_too_large",
+        ));
+    }
+    Ok(expected)
+}
+
+pub(crate) fn valid_name(name: &str) -> bool {
     !name.is_empty()
         && name.len() <= 100
         && name.as_bytes()[0].is_ascii_alphanumeric()

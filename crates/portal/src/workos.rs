@@ -15,7 +15,7 @@ use url::Url;
 
 use crate::{
     ApiError, ApiResult, BrowserAuth, Portal, PortalState, check_origin,
-    connections::{now, random_hex},
+    connections::{Identity, now, random_hex},
     valid_token,
 };
 
@@ -284,24 +284,49 @@ pub async fn callback(
         .ok_or_else(denied)?;
     let identity = workos.exchange(&code, verifier).await?;
     let claims = workos.claims(&identity.access_token).await?;
-    let email = identity.user.email.to_ascii_lowercase();
-    if claims.sub != identity.user.id || claims.sid.is_empty() {
+    signed_in(&portal, workos, &headers, identity.user, claims).await
+}
+
+async fn signed_in(
+    portal: &Portal,
+    workos: &WorkOs,
+    headers: &HeaderMap,
+    user: User,
+    claims: Claims,
+) -> ApiResult<Response> {
+    let email = user.email.to_ascii_lowercase();
+    if claims.sub != user.id || claims.sid.is_empty() || claims.exp <= now() {
         return Err(ApiError::new(
             StatusCode::BAD_GATEWAY,
             "workos_invalid_token",
         ));
     }
-    let mut response = if identity.user.email_verified && workos.allows(&email) {
+    let account = if !user.email_verified {
+        None
+    } else if workos.allows(&email) {
+        Some(Identity::operator(email))
+    } else if let Some(tenants) = &portal.tenants {
+        let id = tenants
+            .provision(&workos.client_id, &claims.sub, &email)
+            .await?;
+        Some(Identity {
+            email,
+            account_id: Some(id),
+        })
+    } else {
+        None
+    };
+    let mut response = if let Some(account) = account {
         let expires_at = claims.exp.min(now() + 3600);
-        if let Some(previous) = session_cookie(&portal, &headers) {
+        if let Some(previous) = session_cookie(portal, headers) {
             portal.devices.end_browser_session(previous)?;
         }
         let token = portal
             .devices
-            .start_browser_session(&email, &claims.sid, expires_at)?;
+            .start_browser_session(&account, &claims.sid, expires_at)?;
         let mut signed_in = Redirect::to("/manage").into_response();
         set_cookie(
-            &portal,
+            portal,
             &mut signed_in,
             SESSION,
             &token,
@@ -315,7 +340,7 @@ pub async fn callback(
         )
             .into_response()
     };
-    set_cookie(&portal, &mut response, FLOW, "", 0);
+    set_cookie(portal, &mut response, FLOW, "", 0);
     Ok(response)
 }
 
