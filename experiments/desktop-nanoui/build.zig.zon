@@ -1,0 +1,13 @@
+.{
+    .name = .lintdrive_nano,
+    .version = "0.0.1",
+    .minimum_zig_version = "0.17.0",
+    .dependencies = .{
+        .nanoui = .{
+            .url = "git+https://github.com/justrach/nanoui#8609fc87d55490274c8fb1597a36f0026a79cafc",
+            .hash = "nanoui-0.14.7-we0KMejsRQAIjysjLLkCeCZOZWZFVVl6dskRN7qWqLkP",
+        },
+    },
+    .paths = .{ "build.zig", "build.zig.zon", "src" },
+    .fingerprint = 0x61cde5febb505c91,
+}
