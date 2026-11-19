@@ -43,4 +43,32 @@ Build the `lintdrive-mcp` binary and configure a stdio MCP client to start it wi
 cargo build --locked -p lintdrive-mcp
 ```
 
-The first milestone covers mounting and agent read access. Browsable file versions, sign-in, and a hosted MCP endpoint are future work.
+The desktop milestone covers mounting and agent read access. Browsable file versions and a hosted MCP endpoint are future work.
+
+## Connect devices at the web portal
+
+The Rust portal lets an operator approve a device code and disconnect the device later. The approved device can read and write through the portal's HTTP API to the configured storage directories. The portal gives the device a short-lived session and keeps JuiceFS and R2 credentials on the storage host.
+
+Build both the portal and its connection CLI with `cargo build --locked -p lintdrive-portal`.
+
+```sh
+lintdrive-connect connect https://drive.lintlabs.org "Mac mini"
+# Inside the connected shell
+lintdrive-connect stores
+lintdrive-connect put hqc1-disk sample.gguf ./sample.gguf
+lintdrive-connect get hqc1-disk sample.gguf ./downloaded.gguf
+```
+
+To connect a service process, append `-- COMMAND ARGUMENTS` instead of opening a shell. The command receives `LINTDRIVE_PORTAL_URL` and `LINTDRIVE_SESSION_TOKEN` in its environment. Keep the session token out of logs and command arguments. Connections expire after 24 hours. The CLI ends the session when its child exits, and the portal can revoke a session immediately.
+
+### Portal preview and deployment
+
+`LINTDRIVE_LOCAL_PREVIEW=1 cargo run --locked -p lintdrive-portal --bin lintdrive-portal` starts a local preview on `http://127.0.0.1:8787` with an in-memory registry. For production, start the portal on the storage host with:
+
+- `LINTDRIVE_PUBLIC_ORIGIN` set to the HTTPS origin, defaulting to `https://drive.lintlabs.org`.
+- `LINTDRIVE_PORTAL_BIND` set to a loopback address. Point HTTPS ingress for the hostname at this listener.
+- `LINTDRIVE_ACCESS_ISSUER`, `LINTDRIVE_ACCESS_AUDIENCE`, and `LINTDRIVE_APPROVERS` set to the Cloudflare Access team HTTPS origin, the Access application's audience, and a comma-separated list of operator emails. Protect `/manage` and its descendants with that Access application. The portal verifies the signed assertion. The device API under `/api` uses its own session protocol.
+- `LINTDRIVE_CONNECTION_DB` set to an absolute SQLite path owned by the portal service.
+- `LINTDRIVE_STORES` set to a JSON array such as `[{"id":"hqc1-disk","name":"HQC1 local disk","route":"HQC1","directory":"/srv/lintdrive/benchmark"}]`. Use dedicated directories the service can access. Start any storage mounts before starting the portal.
+
+The file endpoints accept new objects by name and serve them back as bytes. They preserve existing objects when a name is reused. Each upload supports up to 512 MB, subject to the ingress request limit. Use the same object sizes, locations, endpoint type, and client when benchmarking portal traffic.

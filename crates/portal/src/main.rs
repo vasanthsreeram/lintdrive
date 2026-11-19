@@ -1,0 +1,391 @@
+mod access;
+mod connections;
+mod storage;
+
+use std::{env, error::Error, net::SocketAddr, path::PathBuf, sync::Arc};
+
+use access::Access;
+use axum::{
+    Json, Router,
+    body::Body,
+    extract::{DefaultBodyLimit, Path, State},
+    http::{HeaderMap, HeaderValue, StatusCode, header},
+    middleware::{self, Next},
+    response::{Html, IntoResponse, Redirect, Response},
+    routing::{get, post},
+};
+use connections::{Connections, Exchange};
+use serde::Deserialize;
+use serde_json::json;
+use storage::Storage;
+use url::Url;
+
+struct Portal {
+    public_origin: String,
+    access: Option<Access>,
+    devices: Connections,
+    storage: Storage,
+}
+
+struct ApiError(StatusCode, &'static str);
+type ApiResult<T> = Result<T, ApiError>;
+type PortalState = State<Arc<Portal>>;
+
+impl ApiError {
+    fn new(status: StatusCode, code: &'static str) -> Self {
+        Self(status, code)
+    }
+
+    fn internal() -> Self {
+        Self(StatusCode::INTERNAL_SERVER_ERROR, "internal_error")
+    }
+}
+
+impl From<rusqlite::Error> for ApiError {
+    fn from(_: rusqlite::Error) -> Self {
+        Self::internal()
+    }
+}
+
+impl IntoResponse for ApiError {
+    fn into_response(self) -> Response {
+        (self.0, Json(json!({ "error": self.1 }))).into_response()
+    }
+}
+
+#[tokio::main]
+async fn main() -> Result<(), Box<dyn Error>> {
+    let bind: SocketAddr = env::var("LINTDRIVE_PORTAL_BIND")
+        .unwrap_or_else(|_| "127.0.0.1:8787".to_owned())
+        .parse()?;
+    if !bind.ip().is_loopback() {
+        return Err("Bind LintDrive to loopback and expose it through the HTTPS ingress.".into());
+    }
+    let preview = env::var("LINTDRIVE_LOCAL_PREVIEW").as_deref() == Ok("1");
+    let configured_origin = env::var("LINTDRIVE_PUBLIC_ORIGIN").unwrap_or_else(|_| {
+        if preview {
+            format!("http://{bind}")
+        } else {
+            "https://drive.lintlabs.org".into()
+        }
+    });
+    let origin = Url::parse(&configured_origin)?;
+    let local_http = preview && origin.scheme() == "http" && origin.host_str() == Some("127.0.0.1");
+    if !(local_http || (!preview && origin.scheme() == "https"))
+        || origin.as_str().trim_end_matches('/') != origin.origin().ascii_serialization()
+    {
+        return Err(
+            "LINTDRIVE_PUBLIC_ORIGIN must be the bare HTTPS origin or the loopback preview URL."
+                .into(),
+        );
+    }
+    let access = if preview {
+        None
+    } else {
+        Some(
+            Access::start(
+                &env::var("LINTDRIVE_ACCESS_ISSUER")?,
+                &env::var("LINTDRIVE_ACCESS_AUDIENCE")?,
+                &env::var("LINTDRIVE_APPROVERS")?,
+            )
+            .await?,
+        )
+    };
+    let registry = env::var_os("LINTDRIVE_CONNECTION_DB")
+        .map(PathBuf::from)
+        .or_else(|| preview.then(|| PathBuf::from(":memory:")))
+        .ok_or("Set an absolute LINTDRIVE_CONNECTION_DB path for production.")?;
+    if !preview && !registry.is_absolute() {
+        return Err("Set an absolute LINTDRIVE_CONNECTION_DB path for production.".into());
+    }
+    let state = Arc::new(Portal {
+        public_origin: origin.origin().ascii_serialization(),
+        access,
+        devices: Connections::open(&registry)?,
+        storage: Storage::new(&env::var("LINTDRIVE_STORES").unwrap_or_else(|_| "[]".to_owned()))?,
+    });
+
+    let app = Router::new()
+        .route("/", get(|| async { Redirect::to("/manage") }))
+        .route("/manage", get(page))
+        .route("/assets/portal.css", get(css))
+        .route("/assets/portal.js", get(script))
+        .route("/healthz", get(|| async { Json(json!({"status":"ok"})) }))
+        .route("/api/device/start", post(start_device))
+        .route("/api/device/token", post(exchange_device))
+        .route("/api/device/disconnect", post(disconnect))
+        .route("/manage/api", get(status))
+        .route("/manage/api/review", post(review))
+        .route("/manage/api/approve", post(approve))
+        .route("/manage/api/devices/{id}/revoke", post(revoke))
+        .route("/api/storage", get(list_storage))
+        .route(
+            "/api/storage/{store}/{name}",
+            get(read_object).put(write_object),
+        )
+        .layer(DefaultBodyLimit::max(4096))
+        .layer(middleware::from_fn(security_headers))
+        .with_state(state);
+    let listener = tokio::net::TcpListener::bind(bind).await?;
+    println!("LintDrive portal listening on http://{bind}");
+    axum::serve(listener, app).await?;
+    Ok(())
+}
+
+async fn page(State(portal): PortalState, headers: HeaderMap) -> ApiResult<Html<&'static str>> {
+    operator(&portal, &headers).await?;
+    Ok(Html(include_str!("web/index.html")))
+}
+
+async fn css() -> impl IntoResponse {
+    (
+        [(header::CONTENT_TYPE, "text/css; charset=utf-8")],
+        include_str!("web/portal.css"),
+    )
+}
+
+async fn script() -> impl IntoResponse {
+    (
+        [(header::CONTENT_TYPE, "text/javascript; charset=utf-8")],
+        include_str!("web/portal.js"),
+    )
+}
+
+async fn status(
+    State(portal): PortalState,
+    headers: HeaderMap,
+) -> ApiResult<Json<serde_json::Value>> {
+    let identity = operator(&portal, &headers).await?;
+    Ok(Json(json!({
+        "identity": identity,
+        "preview": portal.access.is_none(),
+        "origin": portal.public_origin,
+        "devices": portal.devices.list()?,
+        "storage": portal.storage.list()
+    })))
+}
+
+#[derive(Deserialize)]
+struct StartRequest {
+    label: String,
+}
+
+async fn start_device(
+    State(portal): PortalState,
+    Json(request): Json<StartRequest>,
+) -> ApiResult<Json<serde_json::Value>> {
+    let label = request.label.trim();
+    if label.is_empty() || label.len() > 80 || label.chars().any(char::is_control) {
+        return Err(ApiError::new(
+            StatusCode::BAD_REQUEST,
+            "invalid_device_label",
+        ));
+    }
+    let pairing = portal.devices.start(label)?.ok_or(ApiError::new(
+        StatusCode::TOO_MANY_REQUESTS,
+        "too_many_pairings",
+    ))?;
+    Ok(Json(json!({
+        "device_code": pairing.device_code,
+        "user_code": pairing.user_code,
+        "verification_uri": format!("{}/manage", portal.public_origin),
+        "expires_in": pairing.expires_in,
+        "interval": pairing.interval
+    })))
+}
+
+#[derive(Deserialize)]
+struct DeviceCode {
+    device_code: String,
+}
+
+async fn exchange_device(
+    State(portal): PortalState,
+    Json(request): Json<DeviceCode>,
+) -> ApiResult<Json<serde_json::Value>> {
+    let result = if valid_token(&request.device_code) {
+        portal.devices.exchange(&request.device_code)?
+    } else {
+        Exchange::Invalid
+    };
+    match result {
+        Exchange::Invalid => Err(ApiError::new(
+            StatusCode::BAD_REQUEST,
+            "invalid_or_expired_device_code",
+        )),
+        Exchange::Pending => Err(ApiError::new(StatusCode::ACCEPTED, "authorization_pending")),
+        Exchange::Ready(token) => Ok(Json(
+            json!({"access_token":token,"token_type":"Bearer","expires_in":86400}),
+        )),
+    }
+}
+
+#[derive(Deserialize)]
+struct UserCode {
+    user_code: String,
+}
+
+fn normalize_code(code: &str) -> ApiResult<String> {
+    let clean = code.trim().to_ascii_uppercase();
+    let bytes = clean.as_bytes();
+    if bytes.len() != 9
+        || bytes[4] != b'-'
+        || !bytes[..4]
+            .iter()
+            .chain(&bytes[5..])
+            .all(u8::is_ascii_hexdigit)
+    {
+        return Err(ApiError::new(StatusCode::BAD_REQUEST, "invalid_user_code"));
+    }
+    Ok(clean)
+}
+
+async fn review(
+    State(portal): PortalState,
+    headers: HeaderMap,
+    Json(request): Json<UserCode>,
+) -> ApiResult<Json<serde_json::Value>> {
+    check_origin(&portal, &headers)?;
+    operator(&portal, &headers).await?;
+    let label = portal
+        .devices
+        .review(&normalize_code(&request.user_code)?)?
+        .ok_or(ApiError::new(StatusCode::NOT_FOUND, "pairing_not_found"))?;
+    Ok(Json(json!({"label":label})))
+}
+
+async fn approve(
+    State(portal): PortalState,
+    headers: HeaderMap,
+    Json(request): Json<UserCode>,
+) -> ApiResult<StatusCode> {
+    check_origin(&portal, &headers)?;
+    let identity = operator(&portal, &headers).await?;
+    if !portal
+        .devices
+        .approve(&normalize_code(&request.user_code)?, &identity)?
+    {
+        return Err(ApiError::new(StatusCode::NOT_FOUND, "pairing_not_found"));
+    }
+    Ok(StatusCode::NO_CONTENT)
+}
+
+async fn revoke(
+    State(portal): PortalState,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+) -> ApiResult<StatusCode> {
+    check_origin(&portal, &headers)?;
+    operator(&portal, &headers).await?;
+    if !portal.devices.revoke(&id)? {
+        return Err(ApiError::new(StatusCode::NOT_FOUND, "device_not_found"));
+    }
+    Ok(StatusCode::NO_CONTENT)
+}
+
+async fn list_storage(
+    State(portal): PortalState,
+    headers: HeaderMap,
+) -> ApiResult<Json<serde_json::Value>> {
+    service(&portal, &headers)?;
+    Ok(Json(json!({"storage":portal.storage.list()})))
+}
+
+async fn read_object(
+    State(portal): PortalState,
+    headers: HeaderMap,
+    Path((store, name)): Path<(String, String)>,
+) -> ApiResult<Response> {
+    service(&portal, &headers)?;
+    portal.storage.get(&store, &name).await
+}
+
+async fn write_object(
+    State(portal): PortalState,
+    headers: HeaderMap,
+    Path((store, name)): Path<(String, String)>,
+    body: Body,
+) -> ApiResult<StatusCode> {
+    service(&portal, &headers)?;
+    portal.storage.put(&store, &name, &headers, body).await
+}
+
+fn valid_token(token: &str) -> bool {
+    token.len() == 64 && token.bytes().all(|byte| byte.is_ascii_hexdigit())
+}
+
+fn service(portal: &Portal, headers: &HeaderMap) -> ApiResult<()> {
+    if !portal.devices.valid(bearer(headers)?)? {
+        return Err(ApiError::new(
+            StatusCode::UNAUTHORIZED,
+            "device_sign_in_required",
+        ));
+    }
+    Ok(())
+}
+
+fn bearer(headers: &HeaderMap) -> ApiResult<&str> {
+    headers
+        .get(header::AUTHORIZATION)
+        .and_then(|value| value.to_str().ok())
+        .and_then(|value| value.strip_prefix("Bearer "))
+        .filter(|value| valid_token(value))
+        .ok_or(ApiError::new(
+            StatusCode::UNAUTHORIZED,
+            "device_sign_in_required",
+        ))
+}
+
+async fn disconnect(State(portal): PortalState, headers: HeaderMap) -> ApiResult<StatusCode> {
+    portal.devices.disconnect(bearer(&headers)?)?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+async fn operator(portal: &Portal, headers: &HeaderMap) -> ApiResult<String> {
+    match &portal.access {
+        Some(access) => access.operator(headers).await.ok_or(ApiError::new(
+            StatusCode::UNAUTHORIZED,
+            "workspace_sign_in_required",
+        )),
+        None if headers
+            .get(header::HOST)
+            .and_then(|value| value.to_str().ok())
+            == portal.public_origin.strip_prefix("http://") =>
+        {
+            Ok("Local preview".to_owned())
+        }
+        None => Err(ApiError::new(
+            StatusCode::UNAUTHORIZED,
+            "workspace_sign_in_required",
+        )),
+    }
+}
+
+fn check_origin(portal: &Portal, headers: &HeaderMap) -> ApiResult<()> {
+    if headers
+        .get(header::ORIGIN)
+        .and_then(|value| value.to_str().ok())
+        != Some(&portal.public_origin)
+    {
+        return Err(ApiError::new(StatusCode::FORBIDDEN, "same_origin_required"));
+    }
+    Ok(())
+}
+
+async fn security_headers(request: axum::extract::Request, next: Next) -> Response {
+    let mut response = next.run(request).await;
+    let headers = response.headers_mut();
+    headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    headers.insert(
+        header::REFERRER_POLICY,
+        HeaderValue::from_static("no-referrer"),
+    );
+    headers.insert(
+        header::X_CONTENT_TYPE_OPTIONS,
+        HeaderValue::from_static("nosniff"),
+    );
+    headers.insert(header::CONTENT_SECURITY_POLICY, HeaderValue::from_static(
+        "default-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'"
+    ));
+    response
+}

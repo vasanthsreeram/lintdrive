@@ -1,0 +1,23 @@
+[Unit]
+Description=LintDrive connection portal
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=exec
+DynamicUser=yes
+StateDirectory=lintdrive-portal
+StateDirectoryMode=0700
+UMask=0077
+EnvironmentFile=/etc/lintdrive/portal.conf
+ExecStartPre=/usr/bin/mkdir -p /var/lib/lintdrive-portal/benchmark
+ExecStart=/usr/local/libexec/lintdrive-portal
+Restart=on-failure
+RestartSec=5s
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,19 @@
+[package]
+name = "lintdrive-portal"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+axum = "0.8"
+futures-util = "0.3"
+jsonwebtoken = { version = "10", default-features = false, features = ["rust_crypto"] }
+rand = "0.9"
+reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls", "stream"] }
+rusqlite = { version = "0.37", features = ["bundled"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.10"
+tempfile = "3"
+tokio = { version = "1", features = ["fs", "io-util", "macros", "net", "rt-multi-thread", "sync", "time"] }
+tokio-util = { version = "0.7", features = ["io"] }
+url = "2.5"

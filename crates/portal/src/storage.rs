@@ -1,0 +1,192 @@
+use std::{collections::BTreeMap, io, path::PathBuf, sync::Arc};
+
+use axum::{
+    body::Body,
+    http::{HeaderMap, StatusCode, header},
+    response::{IntoResponse, Response},
+};
+use futures_util::StreamExt;
+use serde::{Deserialize, Serialize};
+use tokio::{fs, io::AsyncWriteExt, sync::Semaphore};
+use tokio_util::io::ReaderStream;
+
+use crate::{ApiError, ApiResult};
+
+const MAX_OBJECT_BYTES: u64 = 512_000_000;
+
+#[derive(Deserialize, Serialize)]
+pub struct Store {
+    pub id: String,
+    pub name: String,
+    pub route: String,
+    #[serde(skip_serializing)]
+    pub directory: PathBuf,
+}
+
+pub struct Storage {
+    stores: BTreeMap<String, Store>,
+    writes: Arc<Semaphore>,
+}
+
+impl Storage {
+    pub fn new(configuration: &str) -> Result<Self, Box<dyn std::error::Error>> {
+        let values: Vec<Store> = serde_json::from_str(configuration)?;
+        let mut stores = BTreeMap::new();
+        for mut store in values {
+            if !valid_name(&store.id)
+                || store.name.trim().is_empty()
+                || store.route.trim().is_empty()
+            {
+                return Err(
+                    "Each storage location needs an ID, display name and route label.".into(),
+                );
+            }
+            if !store.directory.is_absolute() {
+                return Err("Storage locations must be absolute directories.".into());
+            }
+            store.directory = store.directory.canonicalize()?;
+            if !store.directory.is_dir() || store.directory.parent().is_none() {
+                return Err("Each storage location must be a dedicated existing directory.".into());
+            }
+            if stores.insert(store.id.clone(), store).is_some() {
+                return Err("Duplicate storage location ID.".into());
+            }
+        }
+        Ok(Self {
+            stores,
+            writes: Arc::new(Semaphore::new(2)),
+        })
+    }
+
+    pub fn list(&self) -> Vec<&Store> {
+        self.stores.values().collect()
+    }
+
+    fn target(&self, store: &str, name: &str) -> ApiResult<PathBuf> {
+        if !valid_name(name) {
+            return Err(ApiError::new(
+                StatusCode::BAD_REQUEST,
+                "invalid_object_name",
+            ));
+        }
+        let store = self
+            .stores
+            .get(store)
+            .ok_or(ApiError::new(StatusCode::NOT_FOUND, "unknown_storage"))?;
+        Ok(store.directory.join(name))
+    }
+
+    pub async fn get(&self, store: &str, name: &str) -> ApiResult<Response> {
+        let target = self.target(store, name)?;
+        let metadata = fs::symlink_metadata(&target).await.map_err(file_error)?;
+        if !metadata.is_file() {
+            return Err(ApiError::new(StatusCode::NOT_FOUND, "object_not_found"));
+        }
+        let file = fs::File::open(target).await.map_err(file_error)?;
+        let headers = [
+            (header::CONTENT_TYPE, "application/octet-stream".to_owned()),
+            (header::CONTENT_LENGTH, metadata.len().to_string()),
+        ];
+        Ok((headers, Body::from_stream(ReaderStream::new(file))).into_response())
+    }
+
+    pub async fn put(
+        &self,
+        store: &str,
+        name: &str,
+        headers: &HeaderMap,
+        body: Body,
+    ) -> ApiResult<StatusCode> {
+        let target = self.target(store, name)?;
+        let expected = headers
+            .get(header::CONTENT_LENGTH)
+            .and_then(|value| value.to_str().ok())
+            .and_then(|value| value.parse::<u64>().ok())
+            .ok_or(ApiError::new(
+                StatusCode::LENGTH_REQUIRED,
+                "content_length_required",
+            ))?;
+        if expected > MAX_OBJECT_BYTES {
+            return Err(ApiError::new(
+                StatusCode::PAYLOAD_TOO_LARGE,
+                "object_too_large",
+            ));
+        }
+        let _permit = self
+            .writes
+            .try_acquire()
+            .map_err(|_| ApiError::new(StatusCode::TOO_MANY_REQUESTS, "uploads_busy"))?;
+        let parent = target
+            .parent()
+            .expect("storage object has a parent")
+            .to_path_buf();
+        let (file, temporary) =
+            tokio::task::spawn_blocking(move || tempfile::NamedTempFile::new_in(parent))
+                .await
+                .map_err(|_| ApiError::internal())?
+                .map_err(file_error)?
+                .into_parts();
+        let mut file = fs::File::from_std(file);
+        let mut received = 0_u64;
+        let mut chunks = body.into_data_stream();
+        while let Some(chunk) = chunks.next().await {
+            let chunk =
+                chunk.map_err(|_| ApiError::new(StatusCode::BAD_REQUEST, "incomplete_upload"))?;
+            received += chunk.len() as u64;
+            if received > expected {
+                return Err(ApiError::new(
+                    StatusCode::BAD_REQUEST,
+                    "incorrect_content_length",
+                ));
+            }
+            file.write_all(&chunk).await.map_err(file_error)?;
+        }
+        if received != expected {
+            return Err(ApiError::new(
+                StatusCode::BAD_REQUEST,
+                "incorrect_content_length",
+            ));
+        }
+        file.sync_all().await.map_err(file_error)?;
+        drop(file);
+        tokio::task::spawn_blocking(move || {
+            temporary
+                .persist_noclobber(target)
+                .map_err(|error| error.error)
+        })
+        .await
+        .map_err(|_| ApiError::internal())?
+        .map_err(file_error)?;
+        Ok(StatusCode::CREATED)
+    }
+}
+
+fn valid_name(name: &str) -> bool {
+    !name.is_empty()
+        && name.len() <= 100
+        && name.as_bytes()[0].is_ascii_alphanumeric()
+        && !name.ends_with('.')
+        && name
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'-' | b'_'))
+        && ![
+            "CON", "PRN", "AUX", "NUL", "COM1", "COM2", "COM3", "COM4", "COM5", "COM6", "COM7",
+            "COM8", "COM9", "LPT1", "LPT2", "LPT3", "LPT4", "LPT5", "LPT6", "LPT7", "LPT8", "LPT9",
+        ]
+        .contains(
+            &name
+                .split('.')
+                .next()
+                .unwrap_or_default()
+                .to_ascii_uppercase()
+                .as_str(),
+        )
+}
+
+fn file_error(error: io::Error) -> ApiError {
+    match error.kind() {
+        io::ErrorKind::NotFound => ApiError::new(StatusCode::NOT_FOUND, "object_not_found"),
+        io::ErrorKind::AlreadyExists => ApiError::new(StatusCode::CONFLICT, "object_exists"),
+        _ => ApiError::internal(),
+    }
+}
