@@ -7,6 +7,7 @@ use std::sync::mpsc::{Receiver, Sender};
 
 use drive::{Action, Phase, Update};
 use eframe::egui::{self, Color32, RichText, Stroke};
+use lintdrive_core::MountCache;
 
 const INK: Color32 = Color32::from_rgb(23, 23, 24);
 const GRAY: Color32 = Color32::from_rgb(91, 91, 97);
@@ -33,7 +34,7 @@ struct Desktop {
     notice: String,
     connection_configured: bool,
     mount_point: String,
-    fast_reads: bool,
+    cache: MountCache,
     close_after_unmount: bool,
 }
 
@@ -71,7 +72,7 @@ impl Desktop {
             notice: "Check JuiceFS before connecting a drive.".to_owned(),
             connection_configured,
             mount_point,
-            fast_reads: false,
+            cache: MountCache::default(),
             close_after_unmount: false,
         }
     }
@@ -184,9 +185,26 @@ impl Desktop {
 
                 ui.add_enabled(
                     self.phase == Phase::Idle,
-                    egui::Checkbox::new(&mut self.fast_reads, "Cache repeated reads"),
+                    egui::Checkbox::new(&mut self.cache.file_opens, "Cache repeated file opens"),
                 )
                 .on_hover_text("This can briefly show older changes from other devices.");
+                if cfg!(target_os = "linux") {
+                    ui.add_enabled(
+                        self.phase == Phase::Idle,
+                        egui::Checkbox::new(
+                            &mut self.cache.directory_listings,
+                            "Cache directory listings",
+                        ),
+                    )
+                    .on_hover_text("New files from other devices can remain hidden until refresh.");
+                    if self.cache.directory_listings {
+                        ui.label(
+                            RichText::new("For folders that rarely change. Remount to refresh a stale listing.")
+                                .size(12.0)
+                                .color(GRAY),
+                        );
+                    }
+                }
                 ui.add_space(12.0);
 
                 ui.horizontal_wrapped(|ui| {
@@ -200,7 +218,7 @@ impl Desktop {
                             self.perform(
                                 Action::Mount {
                                     path: PathBuf::from(&self.mount_point),
-                                    fast_reads: self.fast_reads,
+                                    cache: self.cache,
                                 },
                                 "Starting JuiceFS…",
                             );

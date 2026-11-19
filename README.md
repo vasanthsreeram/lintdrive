@@ -15,7 +15,7 @@ LINTDRIVE_METADATA_ENDPOINT='postgres://lintdrive@db.example.com/lintdrive?sslmo
 
 The app uses `juicefs` from `PATH` by default. Set `LINTDRIVE_JUICEFS_BIN` to use a specific executable and `LINTDRIVE_MOUNT_POINT` to prefill the mount location. Select an empty folder on macOS or Linux, or an unused drive letter such as `L:` on Windows. Once mounted, use **Open folder** or pass that path to your local agent as its workspace.
 
-Select **Cache repeated reads** before mounting to let JuiceFS reuse open-file metadata for one second. Linux also caches directory listings on kernels that support it. Other devices' edits can take longer to appear with this option. JuiceFS keeps its usual write and flush behavior in either mode.
+Select **Cache repeated file opens** before mounting to let JuiceFS reuse open-file metadata for one second. Other devices' edits can take longer to appear with this option. On supported Linux kernels, **Cache directory listings** caches filenames and entry types separately. This is intended for folders that rarely change since a cached listing can miss new files from other devices. Remount if a listing stays stale. Both settings are off by default and preserve JuiceFS's existing file-data cache and write behavior.
 
 ### Local development volume
 
@@ -80,3 +80,4 @@ To connect a service process, append `-- COMMAND ARGUMENTS` instead of opening a
 The file endpoints accept new objects by name and serve them back as bytes. They preserve existing objects when a name is reused. Each upload supports up to 512 MB, subject to the ingress request limit. Use the same object sizes, locations, endpoint type, and client when benchmarking portal traffic.
 
 See the [storage benchmark](docs/storage-benchmark.md) for measured results and the scope of each test.
+The [Rust and Zig benchmark](docs/wrapper-cache-benchmark.md) covers the desktop wrappers, path caching, and local SSD baselines.

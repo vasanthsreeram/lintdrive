@@ -6,13 +6,13 @@ use std::thread;
 use std::time::Duration;
 
 use eframe::egui;
-use lintdrive_core::JuiceFs;
+use lintdrive_core::{JuiceFs, MountCache};
 
 const POLL_INTERVAL: Duration = Duration::from_millis(350);
 
 pub enum Action {
     Check,
-    Mount { path: PathBuf, fast_reads: bool },
+    Mount { path: PathBuf, cache: MountCache },
     Unmount,
     Open,
 }
@@ -92,7 +92,7 @@ impl DriveService {
                 Ok(action) => {
                     let notice = match action {
                         Action::Check => self.check(),
-                        Action::Mount { path, fast_reads } => self.mount(path, fast_reads),
+                        Action::Mount { path, cache } => self.mount(path, cache),
                         Action::Unmount => self.unmount(),
                         Action::Open => self.open(),
                     };
@@ -114,14 +114,11 @@ impl DriveService {
         }
     }
 
-    fn mount(&mut self, mount_point: PathBuf, fast_reads: bool) -> String {
+    fn mount(&mut self, mount_point: PathBuf, cache: MountCache) -> String {
         let Some(endpoint) = &self.metadata_endpoint else {
             return "Set LINTDRIVE_METADATA_ENDPOINT before launching.".to_owned();
         };
-        match self
-            .juicefs
-            .mount_with_fast_reads(endpoint, &mount_point, fast_reads)
-        {
+        match self.juicefs.mount_with_cache(endpoint, &mount_point, cache) {
             Ok(child) => {
                 self.drive = Some(ActiveDrive {
                     mount_point,

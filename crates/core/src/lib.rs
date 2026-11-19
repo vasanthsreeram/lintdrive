@@ -11,6 +11,12 @@ pub struct JuiceFs {
     binary: PathBuf,
 }
 
+#[derive(Clone, Copy, Default)]
+pub struct MountCache {
+    pub file_opens: bool,
+    pub directory_listings: bool,
+}
+
 #[derive(Debug)]
 pub enum JuiceFsError {
     InvalidMetadataEndpoint,
@@ -73,14 +79,14 @@ impl JuiceFs {
         metadata_endpoint: &str,
         mount_point: &Path,
     ) -> Result<Child, JuiceFsError> {
-        self.mount_with_fast_reads(metadata_endpoint, mount_point, false)
+        self.mount_with_cache(metadata_endpoint, mount_point, MountCache::default())
     }
 
-    pub fn mount_with_fast_reads(
+    pub fn mount_with_cache(
         &self,
         metadata_endpoint: &str,
         mount_point: &Path,
-        fast_reads: bool,
+        cache: MountCache,
     ) -> Result<Child, JuiceFsError> {
         validate_metadata_endpoint(metadata_endpoint)?;
         prepare_mount_point(mount_point)?;
@@ -92,11 +98,11 @@ impl JuiceFs {
             "--no-syslog",
             "--hide-internal",
         ]);
-        if fast_reads {
+        if cache.file_opens {
             command.arg("--open-cache=1s");
-            if cfg!(target_os = "linux") {
-                command.args(["--readdir-cache", "--skip-dir-mtime=0s"]);
-            }
+        }
+        if cfg!(target_os = "linux") && cache.directory_listings {
+            command.args(["--readdir-cache", "--skip-dir-mtime=0s"]);
         }
         command
             .arg(metadata_endpoint)
