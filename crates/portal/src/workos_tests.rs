@@ -599,6 +599,21 @@ async fn direct_uploads_reserve_quota_and_publish_only_what_was_declared() {
             "a part link accepted a body of the wrong size"
         );
     }
+    // Only the owner can keep the reservation alive.
+    let renew = |cookie: &str| {
+        http.post(format!(
+            "{origin}/manage/api/uploads/{}/renew",
+            upload["id"].as_str().unwrap()
+        ))
+        .header(header::COOKIE, cookie)
+        .header(header::ORIGIN, &origin)
+        .send()
+    };
+    assert_eq!(
+        renew(&owner).await.unwrap().status(),
+        StatusCode::NO_CONTENT
+    );
+    assert_eq!(renew(&other).await.unwrap().status(), StatusCode::NOT_FOUND);
     // Another account cannot finish or cancel this upload.
     for method in [reqwest::Method::POST, reqwest::Method::DELETE] {
         assert_eq!(
@@ -622,6 +637,7 @@ async fn direct_uploads_reserve_quota_and_publish_only_what_was_declared() {
         StatusCode::BAD_REQUEST
     );
     assert_eq!(reserved(&owner).await, 0);
+    assert_eq!(renew(&owner).await.unwrap().status(), StatusCode::NOT_FOUND);
     assert_eq!(
         file(&http, &origin, &owner, "big.bin", reqwest::Method::GET)
             .send()

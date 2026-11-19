@@ -246,6 +246,10 @@ async function uploadInParts(name, file) {
   let next = 0;
   let sent = 0;
   let failed = false;
+  // The space stays reserved only while this page keeps saying it is still sending.
+  const cancel = () => fetch(target, { method: "DELETE", keepalive: true }).catch(() => {});
+  const renewing = setInterval(() => fetch(`${target}/renew`, { method: "POST" }).catch(() => {}), 300000);
+  window.addEventListener("pagehide", cancel);
   const send = async () => {
     while (!failed && next < upload.parts.length) {
       const index = next++;
@@ -263,8 +267,11 @@ async function uploadInParts(name, file) {
       })));
     await request(`${target}/complete`, { method: "POST" });
   } catch (error) {
-    fetch(target, { method: "DELETE", keepalive: true }).catch(() => {});
+    cancel();
     throw error;
+  } finally {
+    clearInterval(renewing);
+    window.removeEventListener("pagehide", cancel);
   }
 }
 

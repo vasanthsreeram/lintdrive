@@ -102,7 +102,7 @@ A file larger than one request goes straight from the browser or `lintdrive-conn
 2. The portal returns one signed link per part. Each link accepts exactly its share of the declared size, and the bucket refuses a body of any other length.
 3. The client asks the portal to finish. The portal lists what the bucket holds, publishes the file only if every part is present at its expected size, and discards the upload otherwise.
 
-A reservation lasts 24 hours and an account may have 16 uploads in progress. Starting the same name again replaces an upload the client abandoned.
+A reservation lasts one hour and the client renews it every five minutes while it is sending, for up to 24 hours. Closing the page or interrupting the CLI cancels the upload and frees the space at once. An account may have 16 uploads in progress. Starting the same name again replaces an upload the client abandoned.
 
 Browsers need permission to send parts to the bucket. Add one CORS rule to it that allows `PUT` from the portal's origin:
 
