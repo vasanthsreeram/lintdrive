@@ -8,8 +8,8 @@
   <meta name="description" content="A private cloud drive for your browser and terminal. Verify your email for 20 GB of free storage.">
   <title>LintDrive — Your drive for the browser and terminal</title>
   <link rel="icon" href="/assets/site-v1/favicon.svg?v=2" type="image/svg+xml">
-  <link rel="stylesheet" href="/assets/site-v1/site.css?v=3">
-  <script src="/assets/site-v1/site.js?v=2" defer></script>
+  <link rel="stylesheet" href="/assets/site-v1/site.css?v=4">
+  <script src="/assets/site-v1/site.js?v=3" defer></script>
 </head>
 <body>
   <svg class="icon-definitions" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
@@ -133,26 +133,77 @@
     </section>
 
     <section class="storage" id="storage" aria-labelledby="storage-heading">
-      <div class="shell storage-layout">
-        <div>
-          <p class="label">Hosted storage</p>
-          <h2 id="storage-heading">20 GB, free.</h2>
-          <p class="storage-lead">Your private personal drive starts with 20 GB when you verify your email.</p>
-          <dl class="limits">
-            <div><dt>Per hosted upload</dt><dd>100 MB</dd></div>
-            <div><dt>Per device session</dt><dd>Up to 24 hours</dd></div>
-          </dl>
-          <a class="button button-lime" href="/manage">Open my drive</a>
-          <p class="plans-link">Need more room? <a href="/pricing">See plans up to 1 TB</a></p>
+      <div class="shell">
+        <div class="storage-layout">
+          <div>
+            <p class="label">Hosted storage</p>
+            <h2 id="storage-heading">20 GB, free.</h2>
+            <p class="storage-lead">Verify your email to open a private personal drive.</p>
+          </div>
+          <div class="storage-options">
+            <dl class="limits">
+              <div><dt>Per hosted upload</dt><dd>100 MB</dd></div>
+              <div><dt>Per device session</dt><dd>Up to 24 hours</dd></div>
+            </dl>
+            <div class="storage-actions">
+              <a class="button button-lime" href="/manage">Open my drive</a>
+              <p class="plans-link">Need more room? <a href="/pricing">See plans up to 1 TB</a></p>
+            </div>
+          </div>
         </div>
-        <div class="capacity" id="capacity" hidden>
-          <h3>What fits in your drive?</h3>
-          <p>Estimate how many files of the same size fit in an empty 20 GB drive.</p>
-          <div class="estimate"><output id="file-count" for="file-size">800</output><span>files</span></div>
-          <div class="range-label"><label for="file-size">Size per file</label><span id="size-value">25 MB</span></div>
-          <input type="range" min="1" max="100" step="1" value="25" id="file-size" aria-valuetext="25 megabytes">
-          <div class="range-ends" aria-hidden="true"><span>1 MB</span><span>100 MB</span></div>
-        </div>
+
+        <section class="comparison" id="compare" aria-labelledby="comparison-heading">
+          <div class="comparison-heading">
+            <h3 id="comparison-heading">Compare file workflows.</h3>
+            <p>Sources checked <time datetime="2026-11-19">19 Nov 2026</time>.</p>
+          </div>
+          <div class="comparison-frame">
+            <table class="comparison-table" role="table" aria-labelledby="comparison-heading">
+              <thead role="rowgroup">
+                <tr role="row">
+                  <th scope="col" role="columnheader">Capability</th>
+                  <th scope="col" role="columnheader" class="comparison-lintdrive">
+                    <span class="comparison-brand"><span class="mark" aria-hidden="true"><svg><use href="#icon-mark"/></svg></span>LintDrive</span>
+                  </th>
+                  <th scope="col" role="columnheader">FlashDrive</th>
+                  <th scope="col" role="columnheader">BearDrive</th>
+                </tr>
+              </thead>
+              <tbody role="rowgroup">
+                <tr role="row">
+                  <th scope="row" role="rowheader"><span class="comparison-feature"><svg aria-hidden="true"><use href="#icon-mark"/></svg>File workflow</span></th>
+                  <td role="cell" class="comparison-lintdrive"><strong>Personal drive</strong><span>Upload and download copies</span></td>
+                  <td role="cell"><a href="https://docs.flashdrive.space/cli/mount-and-sync"><strong>Shared cloud drive</strong><span>Changes reach other mounts</span></a></td>
+                  <td role="cell"><a href="https://docs.beardrive.ai/"><strong>Synced projects</strong><span>Local copies with history</span></a></td>
+                </tr>
+                <tr role="row">
+                  <th scope="row" role="rowheader"><span class="comparison-feature"><svg aria-hidden="true"><use href="#icon-browser"/></svg>Browser</span></th>
+                  <td role="cell" class="comparison-lintdrive"><strong>Personal files</strong><span>Upload, download, delete</span></td>
+                  <td role="cell"><a href="https://docs.flashdrive.space/getting-started"><strong>Drive console</strong><span>Upload and organize files</span></a></td>
+                  <td role="cell"><a href="https://docs.beardrive.ai/reference/hub-config/#uploads"><strong>Project hub</strong><span>Browse, download, optional uploads</span></a></td>
+                </tr>
+                <tr role="row">
+                  <th scope="row" role="rowheader"><span class="comparison-feature"><svg aria-hidden="true"><use href="#icon-terminal"/></svg>Terminal</span></th>
+                  <td role="cell" class="comparison-lintdrive"><strong>Paired CLI</strong><span>Transfers after browser approval</span></td>
+                  <td role="cell"><a href="https://docs.flashdrive.space/cli/commands"><strong>File CLI</strong><span>File commands and mounts</span></a></td>
+                  <td role="cell"><a href="https://docs.beardrive.ai/manual/setup-by-hand/"><strong>Sync CLI</strong><span>Start and manage sync</span></a></td>
+                </tr>
+                <tr role="row">
+                  <th scope="row" role="rowheader"><span class="comparison-feature"><svg aria-hidden="true"><use href="#icon-mount"/></svg>Desktop</span></th>
+                  <td role="cell" class="comparison-lintdrive"><strong>JuiceFS mount</strong><span>Self-hosted on macOS, Windows, Linux</span></td>
+                  <td role="cell"><a href="https://docs.flashdrive.space/cli/mount-and-sync"><strong>Drive mount</strong><span>macOS and Linux</span></a></td>
+                  <td role="cell"><a href="https://docs.beardrive.ai/manual/install/"><strong>Synced folder</strong><span>macOS and Linux</span></a></td>
+                </tr>
+                <tr role="row">
+                  <th scope="row" role="rowheader"><span class="comparison-feature"><svg aria-hidden="true"><use href="#icon-agent"/></svg>Agent access</span></th>
+                  <td role="cell" class="comparison-lintdrive"><strong>Local MCP</strong><span>Chosen folder, read-only</span></td>
+                  <td role="cell"><a href="https://docs.flashdrive.space/mcp/permissions"><strong>Hosted MCP</strong><span>Read, search and permitted writes</span></a></td>
+                  <td role="cell"><a href="https://docs.beardrive.ai/guides/mcp/"><strong>Hub MCP</strong><span>Read or edit selected projects</span></a></td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+        </section>
       </div>
     </section>
 

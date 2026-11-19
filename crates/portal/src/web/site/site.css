@@ -98,7 +98,7 @@ a, button, input, summary { -webkit-tap-highlight-color: transparent; }
   color: var(--lime);
 }
 
-.mark svg, .feature-icon svg, .handoff-steps svg, .close svg {
+.mark svg, .feature-icon svg, .handoff-steps svg, .close svg, .comparison-feature svg {
   width: 1.375rem;
   height: 1.375rem;
   fill: none;
@@ -377,7 +377,7 @@ h2 {
 .feature-icon svg { width: 1.45rem; height: 1.45rem; }
 h3 { font-weight: 670; line-height: 1.22; font-size: clamp(1.28rem, 2.2vw, 1.625rem); letter-spacing: -.031em; }
 .workflow-steps h3, .local h3 { margin-top: 1.05rem; }
-.workflow-steps p, .local p, .demo-copy > p:not(.label), .capacity p {
+.workflow-steps p, .local p, .demo-copy > p:not(.label) {
   margin-top: .72rem;
   color: var(--muted);
   font-size: 1rem;
@@ -441,56 +441,127 @@ h3 { font-weight: 670; line-height: 1.22; font-size: clamp(1.28rem, 2.2vw, 1.625
 .demo-screen:hover .play-disc { transform: translate(-50%, -50%) scale(1.09); background: #f4ffbd; }
 
 .storage {
-  padding: clamp(4.35rem, 7.6vw, 7.25rem) 0;
+  padding: clamp(3.8rem, 6vw, 5.7rem) 0;
   color: var(--white);
-  background: #192b22;
+  background: var(--dark);
 }
 .storage-layout {
   display: grid;
-  grid-template-columns: .92fr 1.08fr;
-  gap: clamp(2.8rem, 8vw, 7rem);
-  align-items: center;
+  grid-template-columns: 1.08fr .92fr;
+  gap: clamp(2rem, 5vw, 5rem);
+  align-items: end;
 }
 .storage .label { color: #d7eba5; }
-.storage h2 { font-size: clamp(3.1rem, 7.1vw, 6.25rem); }
-.storage-lead, .capacity p { color: #c3cfc0; }
-.limits { display: grid; grid-template-columns: repeat(2, minmax(0, max-content)); gap: 1.3rem 2.4rem; margin: 1.55rem 0; }
+.storage h2 { font-size: clamp(3.1rem, 6.1vw, 5.35rem); }
+.storage-lead { color: #c3cfc0; margin-top: 1rem; }
+.storage-options { border-left: 1px solid var(--dark-line); padding-left: clamp(1.3rem, 3.25vw, 3rem); }
+.limits { display: grid; grid-template-columns: repeat(2, minmax(0, max-content)); gap: 1rem 2.3rem; }
 .limits div { display: flex; flex-direction: column-reverse; gap: .25rem; }
 .limits dt { color: #c3cfc0; font-size: .875rem; }
-.limits dd { color: var(--white); font-weight: 650; font-size: 1.1rem; white-space: nowrap; }
-.plans-link { margin-top: 1.1rem; color: #c3cfc0; font-size: .9375rem; }
+.limits dd { color: var(--white); font-weight: 650; font-size: 1.15rem; white-space: nowrap; }
+.storage-actions { display: flex; flex-wrap: wrap; gap: .8rem 1rem; align-items: center; margin-top: 1.4rem; }
+.plans-link { color: #c3cfc0; font-size: .9375rem; line-height: 1.55; }
 .plans-link a { color: var(--lime); text-underline-offset: .25em; }
 
-.capacity {
-  padding: clamp(1.3rem, 3.8vw, 2.65rem);
-  min-width: 0;
-  border: 1px solid #62775d;
-  border-radius: 1.25rem;
-  background: #23382b;
+.comparison {
+  margin-top: clamp(2.55rem, 5vw, 4.5rem);
+  padding-top: clamp(1.9rem, 3.4vw, 3rem);
+  border-top: 1px solid var(--dark-line);
+  scroll-margin-top: 1rem;
 }
-.capacity p { max-width: 30rem; }
-.estimate { display: flex; align-items: baseline; gap: .65rem; margin-block: 1.5rem 1.65rem; }
-.estimate output {
-  font-variant-numeric: tabular-nums;
-  font-weight: 620;
-  letter-spacing: -.065em;
-  font-size: clamp(3.2rem, 6.25vw, 5.3rem);
-  line-height: .95;
-  color: var(--lime);
+.comparison-heading {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: .7rem 1.5rem;
+  margin-bottom: 1.55rem;
 }
-.estimate span { color: #d5e5d0; font-weight: 600; }
-.range-label, .range-ends { display: flex; justify-content: space-between; align-items: center; gap: .6rem; font-size: .875rem; }
-.range-label { color: #edf5e7; font-weight: 630; }
-.range-label span { font-variant-numeric: tabular-nums; }
-.range-ends { color: #cad9c5; }
-#file-size {
-  display: block;
+.comparison-heading h3 {
+  font-size: clamp(1.9rem, 4.35vw, 3.55rem);
+  line-height: 1.02;
+  letter-spacing: -.045em;
+  word-spacing: .02em;
+  text-wrap: initial;
+}
+.comparison-heading p { color: #c3cfc0; font-size: .875rem; line-height: 1.45; }
+.comparison-frame {
+  overflow: clip;
+  border: 1px solid #b1bf9b;
+  border-radius: 1rem;
+  background: var(--paper);
+  color: var(--ink);
+}
+.comparison-table {
   width: 100%;
-  height: 2.1rem;
-  margin: .4rem 0 .15rem;
-  accent-color: var(--lime);
-  color-scheme: dark;
-  cursor: pointer;
+  table-layout: fixed;
+  border-spacing: 0;
+}
+.comparison-table th, .comparison-table td {
+  text-align: left;
+  vertical-align: top;
+  padding: 1rem clamp(.75rem, 1.5vw, 1.35rem);
+  line-height: 1.4;
+}
+.comparison-table tr > :not(:first-child) { border-inline-start: 1px solid #cbd6bb; }
+.comparison-table tbody tr > * { border-top: 1px solid #cbd6bb; }
+.comparison-table thead th {
+  height: 3.9rem;
+  background: #e9eee0;
+  font-size: 1.125rem;
+  font-weight: 720;
+  vertical-align: middle;
+}
+.comparison-table thead th:first-child { width: 18%; font-weight: 630; font-size: 1rem; }
+.comparison-table thead .comparison-lintdrive { background: var(--lime); }
+.comparison-table tbody .comparison-lintdrive { background: #e8efcf; }
+.comparison-table tbody th { background: #edf1e6; }
+.comparison-brand, .comparison-feature { display: flex; align-items: center; gap: .55rem; }
+.comparison-brand .mark { width: 1.75rem; height: 1.75rem; border-radius: .5rem; }
+.comparison-brand svg { width: 1.28rem; height: 1.28rem; }
+.comparison-feature { color: #2b4130; font-size: 1rem; font-weight: 650; }
+.comparison-feature svg { flex: 0 0 auto; width: 1.22rem; height: 1.22rem; color: #4c674d; }
+.comparison-table strong { display: block; font-weight: 675; }
+.comparison-table td span { display: block; margin-top: .22rem; color: #44574a; font-size: .9375rem; }
+.comparison-table a { display: block; text-decoration: none; }
+.comparison-table a strong { text-decoration: underline; text-decoration-color: #8b9a82; text-underline-offset: .2em; }
+.comparison-table a:hover strong { text-decoration-color: currentColor; }
+.comparison-table a:focus-visible { outline-color: #31552d; outline-offset: 3px; border-radius: .18rem; }
+
+@media (max-width: 43rem) {
+  .storage-layout { grid-template-columns: 1fr; gap: 1.5rem; }
+  .storage-options { border: 0; padding-left: 0; }
+  .comparison-heading { margin-bottom: 1.1rem; }
+  .comparison-table, .comparison-table thead, .comparison-table tbody { display: block; }
+  .comparison-table thead { position: sticky; top: 0; z-index: 1; }
+  .comparison-table tr { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); }
+  .comparison-table thead th:first-child {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
+  }
+  .comparison-table thead th {
+    display: flex;
+    align-items: center;
+    height: auto;
+    min-height: 2.9rem;
+    font-size: .875rem;
+  }
+  .comparison-table thead th:nth-child(2), .comparison-table td:nth-child(2) { border-inline-start: 0; }
+  .comparison-table th, .comparison-table td { padding: .7rem clamp(.45rem, 1.7vw, .9rem); }
+  .comparison-table tbody th { grid-column: 1 / -1; padding-block: .5rem; }
+  .comparison-table td, .comparison-table td span, .comparison-feature { font-size: .875rem; }
+  .comparison-brand { gap: .35rem; }
+  .comparison-brand .mark { width: 1.2rem; height: 1.2rem; border-radius: .3rem; }
+  .comparison-brand svg { width: .95rem; height: .95rem; }
+  .comparison-feature svg { width: 1.05rem; height: 1.05rem; }
+}
+
+@media (max-width: 23rem) {
+  .comparison-brand .mark { display: none; }
 }
 
 .local {
@@ -560,7 +631,6 @@ dialog a { text-underline-offset: .22em; }
   .workflow-steps article:last-child { padding-right: 0; }
   .demo-copy { padding-inline: 1.75rem; }
   .demo-preview { padding: 1rem; }
-  .storage-layout { gap: 2.1rem; }
 }
 
 @media (max-width: 37rem) {
@@ -593,7 +663,7 @@ dialog a { text-underline-offset: .22em; }
   .replay .button-icon { width: .95rem; height: .95rem; }
   .workflow { padding-block: 3.65rem; }
   .wide-break { display: none; }
-  .workflow-steps, .demo, .storage-layout, .local { grid-template-columns: 1fr; }
+  .workflow-steps, .demo, .local { grid-template-columns: 1fr; }
   .workflow-steps article { padding: 1.5rem 0; }
   .workflow-steps article + article { border-left: 0; border-top: 1px solid #cad4c1; }
   .demo { border-radius: 1rem; min-height: 0; }

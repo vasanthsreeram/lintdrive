@@ -104,18 +104,3 @@ if (typeof dialog.showModal === 'function') {
     filmTrigger?.focus({ preventScroll: true });
   });
 }
-
-const size = document.querySelector('#file-size');
-const sizeValue = document.querySelector('#size-value');
-const count = document.querySelector('#file-count');
-
-function updateEstimate() {
-  const mb = Number(size.value);
-  sizeValue.textContent = `${mb} MB`;
-  count.value = Math.floor(20000 / mb).toLocaleString('en-US');
-  size.setAttribute('aria-valuetext', `${mb} megabytes`);
-}
-
-size.addEventListener('input', updateEstimate);
-updateEstimate();
-document.querySelector('#capacity').hidden = false;
