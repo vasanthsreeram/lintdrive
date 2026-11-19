@@ -849,6 +849,39 @@ async fn direct_uploads_reserve_quota_and_publish_only_what_was_declared() {
         .status(),
         StatusCode::CREATED
     );
+    // The device sees its own account's files and space, and nobody else's store.
+    let listing: Value = http
+        .get(format!("{origin}/api/files/personal"))
+        .bearer_auth(token)
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert!(
+        listing["files"]["objects"]
+            .as_array()
+            .unwrap()
+            .contains(&json!({"name":"device.bin","size_bytes":3}))
+    );
+    assert_eq!(listing["quota"]["used_bytes"], SIZE + 3);
+    for (path, auth) in [("hqc1-disk", true), ("personal", false)] {
+        let mut request = http.get(format!("{origin}/api/files/{path}"));
+        if auth {
+            request = request.bearer_auth(token);
+        }
+        assert_eq!(
+            request.send().await.unwrap().status(),
+            if auth {
+                StatusCode::NOT_FOUND
+            } else {
+                StatusCode::UNAUTHORIZED
+            }
+        );
+    }
     assert_eq!(
         http.get(format!("{origin}/api/storage/personal/device.bin"))
             .bearer_auth(token)

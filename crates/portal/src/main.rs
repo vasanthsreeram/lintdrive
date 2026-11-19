@@ -180,6 +180,7 @@ fn app(state: Arc<Portal>) -> Router {
             "/api/uploads/{store}/{upload}/complete",
             post(complete_upload),
         )
+        .route("/api/files/{store}", get(list_device_objects))
         .route("/api/storage", get(list_storage))
         .route(
             "/api/storage/{store}/{name}",
@@ -556,6 +557,24 @@ async fn abort_personal_upload(
 struct ObjectListQuery {
     #[serde(default)]
     after: String,
+}
+
+/// A paired device's view of its account: one page of files and the space left.
+async fn list_device_objects(
+    State(portal): PortalState,
+    headers: HeaderMap,
+    Path(store): Path<String>,
+    Query(query): Query<ObjectListQuery>,
+) -> ApiResult<Json<serde_json::Value>> {
+    let id = service(&portal, &headers)?
+        .account_id
+        .ok_or(ApiError::new(StatusCode::NOT_FOUND, "unknown_storage"))?;
+    tenants::personal_storage(&store)?;
+    let storage = tenant_storage(&portal)?;
+    Ok(Json(json!({
+        "files": storage.list(&id, &query.after).await?,
+        "quota": storage.quota(&id).await?,
+    })))
 }
 
 async fn list_personal_objects(
