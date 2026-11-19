@@ -1,92 +1,121 @@
-const byId = id => document.getElementById(id);
-const dialog = byId('film-dialog');
-const film = byId('film');
-const filmLink = document.querySelector('[data-film]');
-if (typeof dialog.showModal === 'function') {
-  filmLink.addEventListener('click', event => {
-    event.preventDefault();
-    dialog.showModal();
-    document.body.classList.add('modal-open');
-    dialog.querySelector('.close').focus();
-    film.play().catch(() => {});
+const handoff = document.querySelector('#handoff');
+const replay = document.querySelector('#replay');
+const replayLabel = replay.querySelector('span');
+const caption = document.querySelector('#handoff-caption');
+const status = document.querySelector('#handoff-status');
+const steps = [...handoff.querySelectorAll('[data-stage]')];
+const reducedMotion = matchMedia('(prefers-reduced-motion: reduce)');
+const transfer = [
+  { step: 'upload', message: 'Brief uploaded in the browser' },
+  { step: 'approve', message: 'Second computer approved' },
+  { step: 'download', message: 'Brief downloaded to the terminal' },
+];
+let currentStep = -1;
+let timer;
+let visitorPlayed = false;
+
+function updateReplayLabel() {
+  if (currentStep < 0) replayLabel.textContent = 'Play transfer';
+  else if (reducedMotion.matches && currentStep < transfer.length - 1) replayLabel.textContent = 'Next step';
+  else replayLabel.textContent = 'Replay transfer';
+}
+
+function showStep(index, announce) {
+  currentStep = index;
+  const { step, message } = transfer[index];
+  handoff.dataset.step = step;
+  caption.textContent = message;
+  steps.forEach(item => {
+    if (item.dataset.stage === step) item.setAttribute('aria-current', 'step');
+    else item.removeAttribute('aria-current');
   });
-  dialog.querySelector('.close').addEventListener('click', () => dialog.close());
-  dialog.addEventListener('click', event => { if (event.target === dialog && (event.offsetX < 0 || event.offsetX >= dialog.clientWidth || event.offsetY < 0 || event.offsetY >= dialog.clientHeight)) dialog.close(); });
+  if (announce) status.textContent = message;
+  updateReplayLabel();
+}
+
+function playTransfer(announce) {
+  clearTimeout(timer);
+  status.textContent = '';
+  if (reducedMotion.matches) {
+    showStep((currentStep + 1) % transfer.length, announce);
+    return;
+  }
+
+  function advance(index) {
+    showStep(index, announce);
+    if (index < transfer.length - 1) timer = setTimeout(() => advance(index + 1), 1250);
+  }
+  advance(0);
+}
+
+replay.hidden = false;
+replay.addEventListener('click', () => {
+  visitorPlayed = true;
+  playTransfer(true);
+});
+
+if ('IntersectionObserver' in window && !reducedMotion.matches) {
+  const visibleFraction = .55;
+  const observer = new IntersectionObserver(([entry]) => {
+    if (entry.intersectionRatio < visibleFraction) return;
+    observer.disconnect();
+    if (!visitorPlayed && !reducedMotion.matches) playTransfer(false);
+  }, { threshold: visibleFraction });
+  observer.observe(handoff);
+}
+
+reducedMotion.addEventListener('change', () => {
+  clearTimeout(timer);
+  updateReplayLabel();
+});
+
+const dialog = document.querySelector('#film-dialog');
+const film = document.querySelector('#film');
+const close = dialog.querySelector('.close');
+let filmTrigger;
+
+if (typeof dialog.showModal === 'function') {
+  document.querySelectorAll('[data-film]').forEach(link => {
+    link.addEventListener('click', event => {
+      if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+      event.preventDefault();
+      filmTrigger = link;
+      dialog.showModal();
+      document.body.classList.add('modal-open');
+      close.focus();
+      film.play().catch(() => {});
+    });
+  });
+
+  close.addEventListener('click', () => dialog.close());
+
+  let pressedBackdrop = false;
+  dialog.addEventListener('pointerdown', event => { pressedBackdrop = event.target === dialog; });
+  dialog.addEventListener('click', event => {
+    if (!pressedBackdrop || event.target !== dialog) return;
+    const bounds = dialog.getBoundingClientRect();
+    if (event.clientX < bounds.left || event.clientX > bounds.right ||
+        event.clientY < bounds.top || event.clientY > bounds.bottom) dialog.close();
+  });
+
   dialog.addEventListener('close', () => {
     film.pause();
     document.body.classList.remove('modal-open');
-    filmLink.focus({preventScroll:true});
+    filmTrigger?.focus({ preventScroll: true });
   });
 }
 
-function animatePanel(panel) {
-  panel.classList.remove('active-enter');
-  void panel.offsetWidth;
-  panel.classList.add('active-enter');
+const size = document.querySelector('#file-size');
+const sizeValue = document.querySelector('#size-value');
+const count = document.querySelector('#file-count');
+
+function updateEstimate() {
+  const mb = Number(size.value);
+  sizeValue.textContent = `${mb} MB`;
+  count.value = Math.floor(20000 / mb).toLocaleString('en-US');
+  size.setAttribute('aria-valuetext', `${mb} megabytes`);
 }
 
-function bindTabs(tabList, change) {
-  const tabs = [...tabList.querySelectorAll('[role=tab]')];
-  function select(tab) {
-    tabs.forEach(item => {
-      const selected = item === tab;
-      item.setAttribute('aria-selected', String(selected));
-      item.tabIndex = selected ? 0 : -1;
-    });
-    change(tab);
-  }
-  tabs.forEach((tab, index) => {
-    tab.addEventListener('click', () => select(tab));
-    tab.addEventListener('keydown', event => {
-      const vertical = tabList.getAttribute('aria-orientation') === 'vertical';
-      const previous = vertical ? 'ArrowUp' : 'ArrowLeft';
-      const next = vertical ? 'ArrowDown' : 'ArrowRight';
-      const target = { [previous]: tabs[(index + tabs.length - 1) % tabs.length], [next]: tabs[(index + 1) % tabs.length], Home:tabs[0], End:tabs[tabs.length - 1] }[event.key];
-      if (target) { event.preventDefault(); select(target); target.focus(); }
-    });
-  });
-}
-
-const workspaceMenu = document.querySelector('.work-menu');
-const horizontal = window.matchMedia('(max-width: 720px)');
-function orientMenu() { workspaceMenu.setAttribute('aria-orientation', horizontal.matches ? 'horizontal' : 'vertical'); }
-orientMenu();
-horizontal.addEventListener('change', orientMenu);
-bindTabs(workspaceMenu, tab => {
-  const current = byId(tab.getAttribute('aria-controls'));
-  document.querySelectorAll('.work-panel').forEach(panel => { panel.hidden = panel !== current; });
-  animatePanel(current);
-});
-
-const fileSize = byId('file-size');
-function estimate() {
-  const mb = Number(fileSize.value);
-  byId('size-value').textContent = mb+' MB';
-  byId('file-count').textContent = Math.floor(20000/mb).toLocaleString('en-US');
-  fileSize.setAttribute('aria-valuetext',mb+' megabytes');
-}
-fileSize.addEventListener('input',estimate);
-estimate();
-
-const pointerEffects = matchMedia('(hover:hover) and (pointer:fine) and (prefers-reduced-motion:no-preference)');
-const hero = document.querySelector('.hero');
-hero.addEventListener('pointermove', event => {
-  if (!pointerEffects.matches) return;
-  const box = hero.getBoundingClientRect();
-  hero.style.setProperty('--move-x', ((event.clientX-box.left)/box.width-.5)*12+'px');
-  hero.style.setProperty('--move-y', ((event.clientY-box.top)/box.height-.5)*9+'px');
-});
-hero.addEventListener('pointerleave', () => { hero.style.removeProperty('--move-x'); hero.style.removeProperty('--move-y'); });
-if ('IntersectionObserver' in window) {
-  const observer = new IntersectionObserver(entries => {
-    entries.filter(item => item.isIntersecting).forEach(item => { item.target.classList.add('is-arriving'); observer.unobserve(item.target); });
-  },{threshold:.12});
-  document.querySelectorAll('.section').forEach(section => observer.observe(section));
-}
-
-document.querySelector('.copy').addEventListener('click', async event => {
-  const button = event.currentTarget;
-  const state = document.querySelector('.copy-state');
-  try { await navigator.clipboard.writeText(button.dataset.command); state.textContent = 'Copied'; }
-  catch { const range = document.createRange(); range.selectNodeContents(byId('pair-command')); const selection = getSelection(); selection.removeAllRanges(); selection.addRange(range); state.textContent = 'Command selected. Use Copy to finish.'; }
-});
+size.addEventListener('input', updateEstimate);
+updateEstimate();
+document.querySelector('#capacity').hidden = false;

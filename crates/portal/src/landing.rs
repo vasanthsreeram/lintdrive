@@ -28,7 +28,9 @@ pub async fn asset(Path(file): Path<String>) -> Response {
             include_bytes!("web/site/site.js"),
         ),
         "favicon.svg" => ("image/svg+xml", include_bytes!("web/site/favicon.svg")),
+        "brief.webp" => ("image/webp", include_bytes!("web/site/brief.webp")),
         "inter.woff2" => ("font/woff2", include_bytes!("web/site/inter.woff2")),
+        "inter-latin.woff2" => ("font/woff2", include_bytes!("web/site/inter-latin.woff2")),
         "Inter-LICENSE.txt" => (
             "text/plain; charset=utf-8",
             include_bytes!("web/site/Inter-LICENSE.txt"),

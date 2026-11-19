@@ -1,11 +1,6 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 104 30" width="104" height="30" role="img" aria-labelledby="title desc">
-  <title id="title">CI checks</title>
-  <desc id="desc">CI checks</desc>
-  <style>.sans{font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Arial,sans-serif}.mono{font-family:'SFMono-Regular',Consolas,'Liberation Mono',monospace}</style>
-  <rect x="0.6" y="0.6" width="102.8" height="28.8" rx="6" fill="#EDF1E9" stroke="#a6b8a9" stroke-width="1"/>
-  <g transform="translate(9 6.4) scale(0.7083333333333334)" fill="none" stroke="#173b32" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
-    <circle cx="12" cy="12" r="8.4"/>
-    <path d="m7.9 12 3 3 5.4-6"/>
-  </g>
-  <text x="31" y="20.3" class="sans" font-size="14" font-weight="650" fill="#173b32">CI checks</text>
+<svg xmlns="http://www.w3.org/2000/svg" width="85" height="34" viewBox="0 0 85 34">
+  <rect x=".5" y=".5" width="84" height="33" rx="6.5" fill="#edf1e3" stroke="#aab9a0"/>
+  <circle cx="13" cy="17" r="5" fill="none" stroke="#2d5036" stroke-width="1.15"/>
+  <path d="m10.8 17 1.4 1.4 2.8-2.8" fill="none" stroke="#2d5036" stroke-width="1.15" stroke-linecap="round" stroke-linejoin="round"/>
+  <text x="24" y="21.2" fill="#21372a" font-family="system-ui, sans-serif" font-size="12" font-weight="670">Rust CI</text>
 </svg>

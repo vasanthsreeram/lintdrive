@@ -3,87 +3,198 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="color-scheme" content="dark light">
-  <meta name="theme-color" content="#101011">
-  <meta name="description" content="Get 20 GB of free personal storage. Upload in your browser, approve a device, and download your files from the command line.">
-  <title>LintDrive — Personal cloud storage</title>
-  <link rel="icon" href="/assets/site-v1/favicon.svg" type="image/svg+xml">
-  <link rel="preload" href="/assets/site-v1/inter.woff2" as="font" type="font/woff2" crossorigin>
-  <link rel="stylesheet" href="/assets/site-v1/site.css">
-  <script src="/assets/site-v1/site.js" defer></script>
+  <meta name="color-scheme" content="light">
+  <meta name="theme-color" content="#f6f7ef">
+  <meta name="description" content="A private cloud drive for your browser and terminal. Verify your email for 20 GB of free storage.">
+  <title>LintDrive — Your drive for the browser and terminal</title>
+  <link rel="icon" href="/assets/site-v1/favicon.svg?v=2" type="image/svg+xml">
+  <link rel="stylesheet" href="/assets/site-v1/site.css?v=2">
+  <script src="/assets/site-v1/site.js?v=2" defer></script>
 </head>
 <body>
+  <svg class="icon-definitions" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
+    <defs>
+      <symbol id="icon-mark" viewBox="0 0 24 24">
+        <path d="M5 5.5h6.5l3 3H19v8.75a1.25 1.25 0 0 1-1.25 1.25H6.25A1.25 1.25 0 0 1 5 17.25z"/>
+        <path d="M8.5 13h7M8.5 15.5h4"/>
+      </symbol>
+      <symbol id="icon-browser" viewBox="0 0 24 24">
+        <rect x="3" y="4.5" width="18" height="15" rx="3"/>
+        <path d="M3 9h18m-14.5-2.25h.01m2.5 0h.01M12 16v-4m-2 2 2-2 2 2"/>
+      </symbol>
+      <symbol id="icon-approve" viewBox="0 0 24 24">
+        <path d="M12 3.5c2.25 1.5 4.5 2.25 7 2.5v5.75c0 4.25-2.75 7.25-7 9-4.25-1.75-7-4.75-7-9V6c2.5-.25 4.75-1 7-2.5z"/>
+        <path d="m9 12 2 2 4-4"/>
+      </symbol>
+      <symbol id="icon-terminal" viewBox="0 0 24 24">
+        <rect x="3" y="5" width="18" height="14" rx="3"/>
+        <path d="m7.5 9.5 3 2.5-3 2.5m6 0h3"/>
+      </symbol>
+      <symbol id="icon-mount" viewBox="0 0 24 24">
+        <path d="M4 12.5V6a2 2 0 0 1 2-2h12a2 2 0 0 1 2 2v6.5M9 20h6m-3-3v3"/>
+        <rect x="2.5" y="12.5" width="19" height="4.5" rx="1.5"/>
+        <path d="M17 14.75h.01"/>
+      </symbol>
+      <symbol id="icon-agent" viewBox="0 0 24 24">
+        <path d="M2.75 12s3.8-6 9.25-6 9.25 6 9.25 6-3.8 6-9.25 6-9.25-6-9.25-6z"/>
+        <circle cx="12" cy="12" r="2.5"/>
+      </symbol>
+      <symbol id="icon-play" viewBox="0 0 24 24"><path d="m9 5 11 7-11 7z" fill="currentColor" stroke="none"/></symbol>
+      <symbol id="icon-close" viewBox="0 0 24 24"><path d="m6 6 12 12M18 6 6 18"/></symbol>
+    </defs>
+  </svg>
   <a class="skip" href="#main">Skip to content</a>
-  <header class="dark" id="top"><div class="header wrap">
-      <a class="brand" href="#top" aria-label="LintDrive home"><i class="mark" aria-hidden="true"></i>LintDrive</a>
-      <nav class="nav" aria-label="Site navigation">
-        <a href="#workspace">Workspace</a><a href="#pricing">Pricing</a>
-      </nav>
-      <a class="live-link" href="/manage">Open drive</a>
-  </div></header>
-  <main id="main"><div class="dark opening">
-      <section class="hero wrap" aria-labelledby="hero-title">
-        <div class="hero-image" aria-hidden="true"><picture><source media="(max-width: 650px)" srcset="/assets/site-v1/folder-small.jpg"><img src="/assets/site-v1/folder.jpg" width="1440" height="960" alt="" fetchpriority="high"></picture></div>
-        <div class="hero-copy">
-          <p class="eyebrow"><span></span>Personal cloud storage</p>
-          <h1 id="hero-title">Your files,<br><em>within reach.</em></h1>
-          <p class="lead">A private drive for your browser and command line. Take a file from one machine to the next with a device you approve.</p>
-          <div class="actions"><a class="button orange" href="/manage">Open my drive</a><a class="text-link film-link" data-film href="/assets/site-v1/lintdrive-demo.mp4"><span class="play" aria-hidden="true"></span>Watch the demo</a></div>
-        </div>
-      </section>
-    <dl class="metrics wrap" aria-label="Hosted account details">
-      <div><dt>Free per verified account</dt><dd>20 <span>GB</span></dd></div>
-      <div><dt>Max hosted upload</dt><dd>100 <span>MB</span></dd></div>
-      <div><dt>Device session</dt><dd>24 <span>hours</span></dd></div>
-    </dl>
-  </div>
-  <section class="light workspace section" id="workspace" aria-labelledby="workspace-heading">
-    <div class="wrap">
-      <p class="eyebrow"><span></span>The workspace</p>
-      <div class="section-head"><h2 id="workspace-heading">From browser<br>to terminal.</h2><p>Follow a project brief from your personal drive to a second computer. A local MCP server also lets an agent read a folder you choose.</p></div>
-      <div class="workbench">
-        <div class="work-menu" role="tablist" aria-label="Workspace access methods" aria-orientation="vertical">
-          <button type="button" role="tab" id="work-browser" aria-controls="work-panel-browser" aria-selected="true" data-work="browser"><span class="feature-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><rect x="2.5" y="4" width="19" height="16" rx="3"/><path d="M3 9h18m-15-2.5h.01m2.8 0h.01"/></svg></span><span>Browser</span></button>
-          <button type="button" role="tab" id="work-device" aria-controls="work-panel-device" aria-selected="false" tabindex="-1" data-work="device"><span class="feature-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="m5 6 5.5 6L5 18m8.5-1H20"/></svg></span><span>Command line</span></button>
-          <button type="button" role="tab" id="work-agent" aria-controls="work-panel-agent" aria-selected="false" tabindex="-1" data-work="agent"><span class="feature-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><circle cx="6" cy="12" r="2.3"/><circle cx="18" cy="6" r="2.3"/><circle cx="18" cy="18" r="2.3"/><path d="m8.2 11 7.6-3.9M8.2 13l7.6 3.9"/></svg></span><span>Local agent</span></button>
-        </div>
-        <article class="work-panel" role="tabpanel" id="work-panel-browser" aria-labelledby="work-browser">
-          <div class="work-description"><h3>Manage your files.</h3><p>Upload, download, delete, and check available storage from your browser.</p></div>
-          <figure class="screen-frame"><img src="/assets/site-v1/workspace.jpg" width="1320" height="932" alt="Sample LintDrive portal showing available storage and the uploaded project-brief.md file." loading="lazy"><figcaption>Portal capture · sample account</figcaption></figure>
-        </article>
-        <article class="work-panel" role="tabpanel" id="work-panel-device" aria-labelledby="work-device" hidden>
-          <div class="work-description"><h3>Approve a device.</h3><p>Run the first command on the second computer, then review the device in your browser. Run the download inside the connected shell.</p></div>
-          <div class="terminal"><div class="terminal-top"><span class="term-light" aria-hidden="true"></span>Connected shell</div><pre><span class="prompt">$</span> <span id="pair-command">lintdrive-connect connect "Studio Mac"</span>
+  <header class="shell topbar" id="top">
+    <a class="brand" href="/" aria-label="LintDrive home"><span class="mark"><svg aria-hidden="true"><use href="#icon-mark"/></svg></span>LintDrive</a>
+    <nav class="main-nav" aria-label="Main navigation">
+      <a href="#workflow">How it works</a>
+      <a href="#demo">Demo</a>
+      <a href="#storage">Storage</a>
+    </nav>
+    <a class="button button-quiet top-action" href="/manage">Open drive</a>
+  </header>
 
-<span class="prompt">$</span> lintdrive-connect get personal \
-    project-brief.md ./brief.md
-<span class="term-result">Downloaded 94 bytes.</span></pre><button type="button" class="copy" data-command='lintdrive-connect connect "Studio Mac"'>Copy pairing command</button><span class="copy-state" aria-live="polite"></span></div>
-        </article>
-        <article class="work-panel" role="tabpanel" id="work-panel-agent" aria-labelledby="work-agent" hidden>
-          <div class="work-description"><h3>Give an agent a folder.</h3><p>Point the Rust stdio MCP server at a local directory or an operator-configured JuiceFS mount. Its two read tools stay inside the selected root.</p></div>
-          <div class="tools-list"><div><code>list_directory</code><span>Browse up to 200 entry names.</span></div><div><code>read_file</code><span>Read UTF-8 text up to 128 KiB per file.</span></div><p>The hosted personal drive connects through the browser and CLI. Local mounts use a separately configured JuiceFS volume.</p></div>
+  <main id="main">
+    <section class="shell hero" aria-labelledby="hero-title">
+      <div class="hero-copy">
+        <p class="label hero-label">Personal cloud storage</p>
+        <h1 id="hero-title">Upload here.<br>Pick up there.</h1>
+        <p class="hero-lead">A private drive for your browser and terminal. Upload a file, approve a device, then pull it into your project.</p>
+        <div class="actions">
+          <a class="button button-dark" href="/manage">Open my drive</a>
+          <a class="button button-quiet" data-film href="/assets/site-v1/lintdrive-demo.mp4"><svg class="button-icon" aria-hidden="true"><use href="#icon-play"/></svg> Watch demo</a>
+        </div>
+        <p class="hero-detail"><span aria-hidden="true"></span>20 GB free with a verified email</p>
+      </div>
+
+      <figure class="handoff" id="handoff" data-step="ready" aria-labelledby="handoff-title">
+        <div class="handoff-top">
+          <span id="handoff-title">Handoff preview</span>
+          <span class="file-name"><i aria-hidden="true"></i>brief.md</span>
+        </div>
+        <div class="handoff-art" aria-hidden="true">
+          <div class="handoff-grid"></div>
+          <div class="handoff-orbit"></div>
+          <div class="handoff-route"></div>
+          <div class="route-points"><i></i><i></i><i></i></div>
+          <img class="handoff-file" src="/assets/site-v1/brief.webp" width="512" height="512" alt="" fetchpriority="high">
+        </div>
+        <ol class="handoff-steps" aria-label="Transfer steps">
+          <li data-stage="upload"><svg aria-hidden="true"><use href="#icon-browser"/></svg><span>Upload</span></li>
+          <li data-stage="approve"><svg aria-hidden="true"><use href="#icon-approve"/></svg><span>Approve</span></li>
+          <li data-stage="download"><svg aria-hidden="true"><use href="#icon-terminal"/></svg><span>Download</span></li>
+        </ol>
+        <figcaption class="handoff-caption">
+          <span id="handoff-caption">Browser to terminal</span>
+          <button class="replay" id="replay" type="button" hidden><svg class="button-icon" aria-hidden="true"><use href="#icon-play"/></svg><span>Play transfer</span></button>
+          <span class="sr-only" role="status" id="handoff-status"></span>
+        </figcaption>
+      </figure>
+    </section>
+
+    <section class="workflow" id="workflow" aria-labelledby="workflow-heading">
+      <div class="shell">
+        <p class="label">How it works</p>
+        <h2 id="workflow-heading">Take a file to<br class="wide-break"> another machine.</h2>
+        <div class="workflow-steps">
+          <article>
+            <span class="feature-icon"><svg aria-hidden="true"><use href="#icon-browser"/></svg></span>
+            <h3>Upload in the browser.</h3>
+            <p>Sign in with email and upload a file. It appears in your personal drive, ready to download.</p>
+          </article>
+          <article>
+            <span class="feature-icon"><svg aria-hidden="true"><use href="#icon-approve"/></svg></span>
+            <h3>Approve your device.</h3>
+            <p>Start <code>lintdrive-connect</code> on the other computer. Review its name in your browser and approve the connection.</p>
+          </article>
+          <article>
+            <span class="feature-icon"><svg aria-hidden="true"><use href="#icon-terminal"/></svg></span>
+            <h3>Download in the terminal.</h3>
+            <p>Pull the file into your project from the connected shell. End the session there or revoke it from your drive.</p>
+          </article>
+        </div>
+
+        <article class="demo" id="demo" aria-labelledby="demo-heading">
+          <div class="demo-copy">
+            <p class="label">32-second walkthrough</p>
+            <h2 id="demo-heading">One brief.<br>Two devices.</h2>
+            <p>See the upload, the approval prompt, and the terminal download in a sample account.</p>
+            <a class="button button-dark" data-film href="/assets/site-v1/lintdrive-demo.mp4"><svg class="button-icon" aria-hidden="true"><use href="#icon-play"/></svg> Play walkthrough</a>
+          </div>
+          <div class="demo-preview">
+            <a class="demo-screen" data-film href="/assets/site-v1/lintdrive-demo.mp4" aria-label="Play the LintDrive walkthrough">
+              <img src="/assets/site-v1/workspace.jpg" width="1320" height="932" alt="" loading="lazy">
+              <span class="play-disc"><svg aria-hidden="true"><use href="#icon-play"/></svg></span>
+            </a>
+          </div>
         </article>
       </div>
-    </div>
-  </section>
-  <section class="dark section pricing" id="pricing" aria-labelledby="price-heading">
-    <div class="wrap price-grid">
-      <div class="price-copy"><p class="eyebrow"><span></span>Pricing</p><h2 id="price-heading">20 GB.<br>Yours for free.</h2><p>Each verified account gets 20 GB of private storage. Sign up with email and upload files up to 100 MB each.</p><a class="button orange" href="/manage">Open my drive</a></div>
-      <div class="calculator"><h3>What fits in 20 GB?</h3><p>Estimate how many equal-size files fit in an empty drive.</p>
-        <div class="estimate"><output id="file-count" for="file-size">800</output><span>whole files</span></div>
-        <div class="range-label"><label for="file-size">Size per file</label><output id="size-value" for="file-size">25 MB</output></div>
-        <input type="range" min="1" max="100" step="1" value="25" id="file-size" aria-describedby="range-note" aria-valuetext="25 megabytes">
-        <div class="range-ends"><span>1 MB</span><span>100 MB</span></div>
-        <p class="calc-note" id="range-note">The estimate uses 20,000 MB per account.</p>
+    </section>
+
+    <section class="storage" id="storage" aria-labelledby="storage-heading">
+      <div class="shell storage-layout">
+        <div>
+          <p class="label">Hosted storage</p>
+          <h2 id="storage-heading">20 GB, free.</h2>
+          <p class="storage-lead">Your private personal drive starts with 20 GB when you verify your email.</p>
+          <dl class="limits">
+            <div><dt>Per hosted upload</dt><dd>100 MB</dd></div>
+            <div><dt>Per device session</dt><dd>Up to 24 hours</dd></div>
+          </dl>
+          <a class="button button-lime" href="/manage">Open my drive</a>
+        </div>
+        <div class="capacity" id="capacity" hidden>
+          <h3>What fits in your drive?</h3>
+          <p>Estimate how many files of the same size fit in an empty 20 GB drive.</p>
+          <div class="estimate"><output id="file-count" for="file-size">800</output><span>files</span></div>
+          <div class="range-label"><label for="file-size">Size per file</label><span id="size-value">25 MB</span></div>
+          <input type="range" min="1" max="100" step="1" value="25" id="file-size" aria-valuetext="25 megabytes">
+          <div class="range-ends" aria-hidden="true"><span>1 MB</span><span>100 MB</span></div>
+        </div>
       </div>
-    </div>
-  </section>
+    </section>
+
+    <section class="shell local" aria-labelledby="local-heading">
+      <h2 id="local-heading">Working locally?</h2>
+      <article>
+        <span class="feature-icon"><svg aria-hidden="true"><use href="#icon-mount"/></svg></span>
+        <h3>Mount a desktop volume.</h3>
+        <p>Mount an operator-managed JuiceFS volume on macOS, Windows, or Linux.</p>
+      </article>
+      <article>
+        <span class="feature-icon"><svg aria-hidden="true"><use href="#icon-agent"/></svg></span>
+        <h3>Give an agent a folder.</h3>
+        <p>Choose a local or mounted folder for the read-only MCP server. The agent can list directory entries and read text files.</p>
+      </article>
+    </section>
   </main>
-  <footer class="dark footer"><div class="wrap"><a class="brand" href="#top"><i class="mark" aria-hidden="true"></i>LintDrive</a><span>Personal cloud storage</span><a href="#top">Back to top</a></div></footer>
-  <dialog id="film-dialog" aria-labelledby="film-title"><div class="dialog-head"><h2 id="film-title">LintDrive walkthrough</h2><button class="close" type="button" aria-label="Close walkthrough">×</button></div>
-    <video id="film" controls playsinline preload="none" poster="/assets/site-v1/film-poster.jpg" width="1920" height="1080"><source src="/assets/site-v1/lintdrive-demo.mp4" type="video/mp4"><track kind="captions" src="/assets/site-v1/walkthrough.vtt" srclang="en" label="English" default></video>
-    <p class="film-notes">Sample account · 32 seconds · <a href="/assets/site-v1/walkthrough.vtt" download>English captions</a> · <a href="/assets/site-v1/lintdrive-demo.mp4" download>Save video</a></p>
-    <details><summary>Transcript and credits</summary><div><p>Need a project brief on a second computer? Here’s how to move it with LintDrive. Choose the brief in your browser, then upload it. The file appears in your drive with a download link.</p><p>On your second computer, run the connection command. Review its name in your browser and approve the device. In the connected shell, download the brief. The copy on this device matches the one you uploaded.</p><p>Verify your email for twenty gigabytes of free storage. Each hosted upload can be up to one hundred megabytes.</p><p>Music excerpt adapted from “Fluidscape” by Kevin MacLeod. <a href="https://incompetech.com/music/royalty-free/index.html?isrc=USUAN1100393" rel="noreferrer">Track</a> · <a href="https://creativecommons.org/licenses/by/4.0/" rel="noreferrer">CC BY 4.0</a></p></div></details>
+
+  <footer class="shell footer">
+    <a class="brand" href="#top" aria-label="LintDrive, back to top"><span class="mark"><svg aria-hidden="true"><use href="#icon-mark"/></svg></span>LintDrive</a>
+    <nav aria-label="Footer navigation">
+      <a href="#workflow">How it works</a>
+      <a href="#demo">Demo</a>
+      <a href="https://lintlabs.org/">Lint Labs</a>
+    </nav>
+  </footer>
+
+  <dialog id="film-dialog" aria-labelledby="film-title">
+    <div class="dialog-head">
+      <h2 id="film-title">LintDrive walkthrough</h2>
+      <button class="close" type="button" aria-label="Close walkthrough"><svg aria-hidden="true"><use href="#icon-close"/></svg></button>
+    </div>
+    <video id="film" controls playsinline preload="none" width="1920" height="1080">
+      <source src="/assets/site-v1/lintdrive-demo.mp4" type="video/mp4">
+      <track kind="captions" src="/assets/site-v1/walkthrough.vtt" srclang="en" label="English" default>
+    </video>
+    <p class="film-notes">32 seconds · <a href="/assets/site-v1/walkthrough.vtt" download>English captions</a> · <a href="/assets/site-v1/lintdrive-demo.mp4" download>Save video</a></p>
+    <details>
+      <summary>Transcript and credits</summary>
+      <p>Need a project brief on a second computer? Here’s how to move it with LintDrive. Choose the brief in your browser, then upload it. The file appears in your drive with a download link.</p>
+      <p>On your second computer, run the connection command. Review its name in your browser and approve the device. In the connected shell, download the brief. The copy on this device matches the one you uploaded.</p>
+      <p>Verify your email for twenty gigabytes of free storage. Each hosted upload can be up to one hundred megabytes.</p>
+      <p>Music excerpt adapted from “Fluidscape” by Kevin MacLeod. <a href="https://incompetech.com/music/royalty-free/index.html?isrc=USUAN1100393" rel="noreferrer">Track</a> · <a href="https://creativecommons.org/licenses/by/4.0/" rel="noreferrer">CC BY 4.0</a></p>
+    </details>
   </dialog>
 </body>
 </html>

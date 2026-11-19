@@ -1,10 +1,5 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 116 30" width="116" height="30" role="img" aria-labelledby="title desc">
-  <title id="title">MIT license</title>
-  <desc id="desc">MIT license</desc>
-  <style>.sans{font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Arial,sans-serif}.mono{font-family:'SFMono-Regular',Consolas,'Liberation Mono',monospace}</style>
-  <rect x="0.6" y="0.6" width="114.8" height="28.8" rx="6" fill="#EDF1E9" stroke="#a6b8a9" stroke-width="1"/>
-  <g transform="translate(9 6.4) scale(0.7083333333333334)" fill="none" stroke="#173b32" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
-    <path d="M12 3v17M5 20h14M4 6h16M6 6l-3 7h6zM18 6l-3 7h6z"/>
-  </g>
-  <text x="31" y="20.3" class="sans" font-size="14" font-weight="650" fill="#173b32">MIT license</text>
+<svg xmlns="http://www.w3.org/2000/svg" width="62" height="34" viewBox="0 0 62 34">
+  <rect x=".5" y=".5" width="61" height="33" rx="6.5" fill="#edf1e3" stroke="#aab9a0"/>
+  <path d="M10 11h7l2 2v10h-9zm2.5 5h4m-4 3h3" fill="none" stroke="#2d5036" stroke-width="1.1" stroke-linecap="round" stroke-linejoin="round"/>
+  <text x="25" y="21.2" fill="#21372a" font-family="system-ui, sans-serif" font-size="12" font-weight="670">MIT</text>
 </svg>
