@@ -187,7 +187,7 @@ impl Desktop {
                     self.phase == Phase::Idle,
                     egui::Checkbox::new(&mut self.cache.file_opens, "Cache repeated file opens"),
                 )
-                .on_hover_text("This can briefly show older changes from other devices.");
+                .on_hover_text("On by default. Another device's edit can take up to a second to appear.");
                 if cfg!(target_os = "linux") {
                     ui.add_enabled(
                         self.phase == Phase::Idle,
@@ -196,15 +196,23 @@ impl Desktop {
                             "Cache directory listings",
                         ),
                     )
-                    .on_hover_text("New files from other devices can remain hidden until refresh.");
-                    if self.cache.directory_listings {
+                    .on_hover_text("On by default. A new file from another device appears within about a second.");
+                    if !self.cache.directory_listings || !self.cache.file_opens {
                         ui.label(
-                            RichText::new("For folders that rarely change. Remount to refresh a stale listing.")
+                            RichText::new("Without caching, every listing and open asks the server first.")
                                 .size(12.0)
                                 .color(GRAY),
                         );
                     }
                 }
+                ui.add_enabled(
+                    self.phase == Phase::Idle,
+                    egui::Checkbox::new(
+                        &mut self.cache.background_uploads,
+                        "Finish uploads in the background",
+                    ),
+                )
+                .on_hover_text("Saves return sooner. A file still uploading is lost if this computer fails first.");
                 ui.add_space(12.0);
 
                 ui.horizontal_wrapped(|ui| {

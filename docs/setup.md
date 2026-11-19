@@ -13,7 +13,9 @@ LINTDRIVE_METADATA_ENDPOINT='postgres://lintdrive@db.example.com/lintdrive?sslmo
 
 The app uses `juicefs` from `PATH` by default. Set `LINTDRIVE_JUICEFS_BIN` to use a specific executable and `LINTDRIVE_MOUNT_POINT` to prefill the mount location. Select an empty folder on macOS or Linux, or an unused drive letter such as `L:` on Windows. Once mounted, use **Open folder** or pass that path to your local agent as its workspace.
 
-Select **Cache repeated file opens** before mounting to let JuiceFS reuse open-file metadata for one second. Other devices' edits can take longer to appear with this option. On supported Linux kernels, **Cache directory listings** caches filenames and entry types separately. This is intended for folders that rarely change since a cached listing can miss new files from other devices. Remount if a listing stays stale. Both settings are off by default and preserve JuiceFS's existing file-data cache and write behavior.
+Mounts cache reads by default. **Cache repeated file opens** lets JuiceFS reuse open-file metadata for one second. On supported Linux kernels, **Cache directory listings** keeps filenames and entry types in the kernel. With both on, a warm walk of a 472-file repository took 5.1 ms against 75.5 ms without them, and a new file from another device appeared in a listing in about 0.6 s. Clear either box before mounting if every read must check the server first.
+
+**Finish uploads in the background** is off by default. It acknowledges a save once the data is on your local disk and uploads it afterwards, which cut a 472-file copy from 188 s to 3.8 s in our test. A file that has not finished uploading is lost if the computer fails, and other devices cannot read it until the upload completes. [Benchmark results](storage-benchmark.md#cached-mounts-on-postgres-and-r2)
 
 ### Local development volume
 

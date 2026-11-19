@@ -4,251 +4,268 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="color-scheme" content="light">
-  <meta name="theme-color" content="#f6f7ef">
-  <meta name="description" content="A private cloud drive for your browser and terminal. Verify your email for 20 GB of free storage.">
-  <title>LintDrive — Your drive for the browser and terminal</title>
-  <link rel="icon" href="/assets/site-v1/favicon.svg?v=2" type="image/svg+xml">
+  <meta name="theme-color" content="#0b0b0a">
+  <meta name="description" content="LintDrive is one drive for you and your AI agents. Upload in the browser, pull files from any terminal you approve, and give Claude Code or Codex the same folder. 20 GB free.">
+  <title>LintDrive — One drive for you and your agents</title>
+  <link rel="icon" href="/assets/site-v1/favicon.svg?v=4" type="image/svg+xml">
+  <link rel="preload" href="/assets/site-v1/geist.woff2" as="font" type="font/woff2" crossorigin>
   <link rel="stylesheet" href="/assets/site-v1/site.css?v=4">
-  <script src="/assets/site-v1/site.js?v=3" defer></script>
+  <script src="/assets/site-v1/site.js?v=4" defer></script>
 </head>
 <body>
-  <svg class="icon-definitions" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
+  <a class="skip" href="#main">Skip to content</a>
+  <svg class="defs" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
     <defs>
-      <symbol id="icon-mark" viewBox="0 0 24 24">
-        <path d="M5 5.5h6.5l3 3H19v8.75a1.25 1.25 0 0 1-1.25 1.25H6.25A1.25 1.25 0 0 1 5 17.25z"/>
-        <path d="M8.5 13h7M8.5 15.5h4"/>
+      <symbol id="fibre-mark" viewBox="-1.055 -1.067 2.111 2.134">
+        <path d="M-0.073 0.176L-0.375 0.906M-0.073 -0.176L-0.373 -0.901M-0.134 -0.134L-0.703 -0.703M0.176 0.073L0.921 0.382M0.073 -0.176L0.373 -0.901M-0.134 0.134L-0.7 0.7M-0.19 0L-0.976 0M0 -0.19L0 -0.988M-0.176 -0.073L-0.906 -0.375M0.073 0.176L0.38 0.917M0.176 -0.073L0.91 -0.377M0.19 0L0.977 0M0.134 0.134L0.689 0.689M-0.176 0.073L-0.921 0.381M0 0.19L0 0.987M0.134 -0.134L0.706 -0.706" fill="none" stroke="currentColor" stroke-width="1.45" stroke-linecap="round" vector-effect="non-scaling-stroke"/>
+        <circle class="mark-core" r="0.17"/>
       </symbol>
-      <symbol id="icon-browser" viewBox="0 0 24 24">
-        <rect x="3" y="4.5" width="18" height="15" rx="3"/>
-        <path d="M3 9h18m-14.5-2.25h.01m2.5 0h.01M12 16v-4m-2 2 2-2 2 2"/>
-      </symbol>
-      <symbol id="icon-approve" viewBox="0 0 24 24">
-        <path d="M12 3.5c2.25 1.5 4.5 2.25 7 2.5v5.75c0 4.25-2.75 7.25-7 9-4.25-1.75-7-4.75-7-9V6c2.5-.25 4.75-1 7-2.5z"/>
-        <path d="m9 12 2 2 4-4"/>
-      </symbol>
-      <symbol id="icon-terminal" viewBox="0 0 24 24">
-        <rect x="3" y="5" width="18" height="14" rx="3"/>
-        <path d="m7.5 9.5 3 2.5-3 2.5m6 0h3"/>
-      </symbol>
-      <symbol id="icon-mount" viewBox="0 0 24 24">
-        <path d="M4 12.5V6a2 2 0 0 1 2-2h12a2 2 0 0 1 2 2v6.5M9 20h6m-3-3v3"/>
-        <rect x="2.5" y="12.5" width="19" height="4.5" rx="1.5"/>
-        <path d="M17 14.75h.01"/>
-      </symbol>
-      <symbol id="icon-agent" viewBox="0 0 24 24">
-        <path d="M2.75 12s3.8-6 9.25-6 9.25 6 9.25 6-3.8 6-9.25 6-9.25-6-9.25-6z"/>
-        <circle cx="12" cy="12" r="2.5"/>
-      </symbol>
-      <symbol id="icon-play" viewBox="0 0 24 24"><path d="m9 5 11 7-11 7z" fill="currentColor" stroke="none"/></symbol>
-      <symbol id="icon-close" viewBox="0 0 24 24"><path d="m6 6 12 12M18 6 6 18"/></symbol>
     </defs>
   </svg>
-  <a class="skip" href="#main">Skip to content</a>
-  <header class="shell topbar" id="top">
-    <a class="brand" href="/" aria-label="LintDrive home"><span class="mark"><svg aria-hidden="true"><use href="#icon-mark"/></svg></span>LintDrive</a>
-    <nav class="main-nav" aria-label="Main navigation">
-      <a href="#workflow">How it works</a>
-      <a href="#demo">Demo</a>
-      <a href="#storage">Storage</a>
-      <a href="/pricing">Pricing</a>
-    </nav>
-    <a class="button button-quiet top-action" href="/manage">Open drive</a>
-  </header>
+
+  <div class="ink">
+    <header class="shell topbar">
+      <div class="brand-group">
+        <a class="lockup drive" href="/" aria-label="LintDrive home"><svg class="mark" aria-hidden="true"><use href="#fibre-mark"/></svg><span class="word"><b>lint</b>drive</span></a>
+        <a class="by" href="https://lintlabs.org/" aria-label="A LintLabs product"><span>by</span><span class="lockup labs"><svg class="mark" aria-hidden="true"><use href="#fibre-mark"/></svg><span class="word"><b>lint</b>labs</span></span></a>
+      </div>
+      <nav class="nav" aria-label="Main navigation">
+        <a href="#how">How it works</a>
+        <a href="#speed">Speed</a>
+        <a href="#compare">Compare</a>
+        <a href="/pricing">Pricing</a>
+      </nav>
+      <a class="button paper small" href="/manage">Open drive</a>
+    </header>
+  </div>
 
   <main id="main">
+    <div class="ink hero-band">
     <section class="shell hero" aria-labelledby="hero-title">
       <div class="hero-copy">
-        <p class="label hero-label">Personal cloud storage</p>
-        <h1 id="hero-title">Upload here.<br>Pick up there.</h1>
-        <p class="hero-lead">A private drive for your browser and terminal. Upload a file, approve a device, then pull it into your project.</p>
+        <p class="label dot">Shared drive for people and agents</p>
+        <h1 id="hero-title">One drive for you and your agents.</h1>
+        <p class="lead">Drop a file in from the browser, pull it from any terminal you approve, and point Claude Code or Codex at the same folder.</p>
         <div class="actions">
-          <a class="button button-dark" href="/manage">Open my drive</a>
-          <a class="button button-quiet" data-film href="/assets/site-v1/lintdrive-demo.mp4"><svg class="button-icon" aria-hidden="true"><use href="#icon-play"/></svg> Watch demo</a>
+          <a class="button paper" href="/manage">Open your drive</a>
+          <button class="button ghost" type="button" data-film hidden>Watch the 32-second demo</button>
         </div>
-        <p class="hero-detail"><span aria-hidden="true"></span>20 GB free with a verified email</p>
+        <p class="hero-note">20 GB free · no card needed</p>
       </div>
-
-      <figure class="handoff" id="handoff" data-step="ready" aria-labelledby="handoff-title">
-        <div class="handoff-top">
-          <span id="handoff-title">Handoff preview</span>
-          <span class="file-name"><i aria-hidden="true"></i>brief.md</span>
-        </div>
-        <div class="handoff-art" aria-hidden="true">
-          <div class="handoff-grid"></div>
-          <div class="handoff-orbit"></div>
-          <div class="handoff-route"></div>
-          <div class="route-points"><i></i><i></i><i></i></div>
-          <img class="handoff-file" src="/assets/site-v1/brief.webp" width="512" height="512" alt="" fetchpriority="high">
-        </div>
-        <ol class="handoff-steps" aria-label="Transfer steps">
-          <li data-stage="upload"><svg aria-hidden="true"><use href="#icon-browser"/></svg><span>Upload</span></li>
-          <li data-stage="approve"><svg aria-hidden="true"><use href="#icon-approve"/></svg><span>Approve</span></li>
-          <li data-stage="download"><svg aria-hidden="true"><use href="#icon-terminal"/></svg><span>Download</span></li>
-        </ol>
-        <figcaption class="handoff-caption">
-          <span id="handoff-caption">Browser to terminal</span>
-          <button class="replay" id="replay" type="button" hidden><svg class="button-icon" aria-hidden="true"><use href="#icon-play"/></svg><span>Play transfer</span></button>
-          <span class="sr-only" role="status" id="handoff-status"></span>
-        </figcaption>
-      </figure>
+      <div class="hero-art">
+<svg class="fibres" viewBox="0 0 640 580" role="img" aria-labelledby="fibres-title"><title id="fibres-title">One drive at the centre with fibres reaching a browser, a terminal, Claude Code, Codex and a CI runner.</title>
+<g class="fibre-field">
+<path pathLength="1" d="M352.0 289.8L484.8 289.0"/>
+<path pathLength="1" d="M349.2 303.1L456.1 351.0"/>
+<path pathLength="1" d="M347.3 306.7L500.5 400.7"/>
+<path pathLength="1" d="M343.6 311.6L476.3 432.7"/>
+<path pathLength="1" d="M339.0 315.7L437.7 449.4"/>
+<path pathLength="1" d="M328.7 320.8L370.8 469.5"/>
+<path pathLength="1" d="M322.4 321.9L331.7 442.0"/>
+<path pathLength="1" d="M315.9 321.7L301.5 433.8"/>
+<path pathLength="1" d="M312.8 321.2L286.1 436.3"/>
+<path pathLength="1" d="M306.4 319.0L264.4 408.7"/>
+<path pathLength="1" d="M302.0 316.5L212.3 448.5"/>
+<path pathLength="1" d="M295.6 310.6L197.9 393.1"/>
+<path pathLength="1" d="M292.4 306.2L148.7 390.6"/>
+<path pathLength="1" d="M288.3 294.0L162.6 309.9"/>
+<path pathLength="1" d="M288.1 288.2L112.0 278.2"/>
+<path pathLength="1" d="M288.7 283.5L125.4 249.8"/>
+<path pathLength="1" d="M290.3 278.0L204.0 243.2"/>
+<path pathLength="1" d="M295.1 269.9L208.6 199.9"/>
+<path pathLength="1" d="M300.8 264.4L197.5 126.6"/>
+<path pathLength="1" d="M304.2 262.2L238.2 145.7"/>
+<path pathLength="1" d="M310.1 259.6L254.8 90.1"/>
+<path pathLength="1" d="M316.0 258.2L300.3 131.6"/>
+<path pathLength="1" d="M321.1 258.0L324.6 158.7"/>
+<path pathLength="1" d="M328.6 259.2L368.4 116.9"/>
+<path pathLength="1" d="M334.1 261.3L404.7 116.9"/>
+<path pathLength="1" d="M340.3 265.3L414.4 175.4"/>
+<path pathLength="1" d="M343.7 268.5L418.2 200.9"/>
+<path pathLength="1" d="M349.8 278.4L463.5 234.4"/>
+<path pathLength="1" d="M351.6 284.7L526.0 255.7"/>
+</g><g class="fibre-links">
+<path id="link-0" pathLength="1" d="M122.5 176.0L292.3 274.0"/>
+<path id="link-1" pathLength="1" d="M517.5 176.0L347.7 274.0"/>
+<path id="link-2" pathLength="1" d="M539.2 352.8L350.8 298.8"/>
+<path id="link-3" pathLength="1" d="M427.0 491.3L335.0 318.3"/>
+<path id="link-4" pathLength="1" d="M105.8 368.0L289.9 300.9"/>
+</g><g class="fibre-packets" aria-hidden="true">
+<circle r="5"><animateMotion dur="3.4s" begin="0s" repeatCount="indefinite"><mpath href="#link-0"/></animateMotion></circle>
+<circle r="5"><animateMotion dur="4.2s" begin="1.1s" repeatCount="indefinite" keyPoints="1;0" keyTimes="0;1" calcMode="linear"><mpath href="#link-1"/></animateMotion></circle>
+<circle r="5"><animateMotion dur="3.0s" begin="0.5s" repeatCount="indefinite"><mpath href="#link-2"/></animateMotion></circle>
+<circle r="5"><animateMotion dur="3.8s" begin="1.9s" repeatCount="indefinite" keyPoints="1;0" keyTimes="0;1" calcMode="linear"><mpath href="#link-3"/></animateMotion></circle>
+<circle r="5"><animateMotion dur="4.6s" begin="2.6s" repeatCount="indefinite"><mpath href="#link-4"/></animateMotion></circle>
+</g><circle class="fibre-core" cx="320" cy="290" r="21"/><g class="fibre-nodes">
+<g transform="translate(36.4 145.5)"><rect width="112.1" height="38" rx="19"/><circle cx="18" cy="19" r="4.5"/><text x="31" y="25">browser</text></g>
+<g transform="translate(482.0 145.5)"><rect width="153.3" height="38" rx="19"/><circle cx="18" cy="19" r="4.5"/><text x="31" y="25">claude code</text></g>
+<g transform="translate(514.4 340.2)"><rect width="122.4" height="38" rx="19"/><circle cx="18" cy="19" r="4.5"/><text x="31" y="25">terminal</text></g>
+<g transform="translate(394.6 492.6)"><rect width="91.5" height="38" rx="19"/><circle cx="18" cy="19" r="4.5"/><text x="31" y="25">codex</text></g>
+<g transform="translate(2.0 356.8)"><rect width="132.7" height="38" rx="19"/><circle cx="18" cy="19" r="4.5"/><text x="31" y="25">ci runner</text></g>
+</g></svg>
+      </div>
     </section>
+    </div>
 
-    <section class="workflow" id="workflow" aria-labelledby="workflow-heading">
-      <div class="shell">
-        <p class="label">How it works</p>
-        <h2 id="workflow-heading">Take a file to<br class="wide-break"> another machine.</h2>
-        <div class="workflow-steps">
-          <article>
-            <span class="feature-icon"><svg aria-hidden="true"><use href="#icon-browser"/></svg></span>
-            <h3>Upload in the browser.</h3>
-            <p>Sign in with email and upload a file. It appears in your personal drive, ready to download.</p>
-          </article>
-          <article>
-            <span class="feature-icon"><svg aria-hidden="true"><use href="#icon-approve"/></svg></span>
-            <h3>Approve your device.</h3>
-            <p>Start <code>lintdrive-connect</code> on the other computer. Review its name in your browser and approve the connection.</p>
-          </article>
-          <article>
-            <span class="feature-icon"><svg aria-hidden="true"><use href="#icon-terminal"/></svg></span>
-            <h3>Download in the terminal.</h3>
-            <p>Pull the file into your project from the connected shell. End the session there or revoke it from your drive.</p>
-          </article>
-        </div>
-
-        <article class="demo" id="demo" aria-labelledby="demo-heading">
-          <div class="demo-copy">
-            <p class="label">32-second walkthrough</p>
-            <h2 id="demo-heading">One brief.<br>Two devices.</h2>
-            <p>See the upload, the approval prompt, and the terminal download in a sample account.</p>
-            <a class="button button-dark" data-film href="/assets/site-v1/lintdrive-demo.mp4"><svg class="button-icon" aria-hidden="true"><use href="#icon-play"/></svg> Play walkthrough</a>
+    <section class="shell how" id="how" aria-labelledby="how-title">
+      <p class="label dot">How it works</p>
+      <h2 id="how-title">Three ways in. One set of files.</h2>
+      <div class="cards">
+        <article class="card">
+          <p class="caption">browser · upload</p>
+          <div class="panel" aria-hidden="true">
+            <div class="mini-files">
+              <div class="mini-head"><span>Your drive</span><span>3 files</span></div>
+              <div class="mini-row"><span>brief.md</span><span>18 KB</span></div>
+              <div class="mini-row"><span>eval-set.csv</span><span>42 MB</span></div>
+              <div class="mini-row"><span>adapter.gguf</span><span>96 MB</span></div>
+              <div class="mini-meter"><i></i></div>
+              <div class="mini-foot">138 MB used of 20 GB</div>
+            </div>
           </div>
-          <div class="demo-preview">
-            <a class="demo-screen" data-film href="/assets/site-v1/lintdrive-demo.mp4" aria-label="Play the LintDrive walkthrough">
-              <img src="/assets/site-v1/workspace.jpg" width="1320" height="932" alt="" loading="lazy">
-              <span class="play-disc"><svg aria-hidden="true"><use href="#icon-play"/></svg></span>
-            </a>
+          <p class="command">drive.lintlabs.org/manage</p>
+          <h3>Put files in from the browser</h3>
+          <p>Sign in with your email or Google. Each account is private and starts with 20 GB.</p>
+        </article>
+        <article class="card">
+          <p class="caption">terminal · paired</p>
+          <div class="panel term" aria-hidden="true">
+            <p><b>$</b> lintdrive-connect connect "build-box"</p>
+            <p class="dim">Approve this device at …/manage#pair=4F2A-91C7</p>
+            <p class="ok">Connected.</p>
+            <p><b>$</b> lintdrive-connect get personal brief.md ./brief.md</p>
+            <p class="dim">Downloaded 18212 bytes.</p>
           </div>
+          <p class="command"><span>$</span> lintdrive-connect connect "build-box"</p>
+          <h3>Pull them from any terminal</h3>
+          <p>Pair a laptop, a server or a CI runner with a code you approve in the browser. A session lasts up to 24 hours and you can revoke it at any time.</p>
+        </article>
+        <article class="card">
+          <p class="caption">agent · mcp</p>
+          <div class="panel term" aria-hidden="true">
+            <p><b>→</b> list_directory "."</p>
+            <p class="dim">brief.md</p>
+            <p><b>→</b> read_file "brief.md"</p>
+            <p class="dim"># Handoff brief</p>
+            <p class="dim">Write a three-bullet guide for a new teammate.</p>
+          </div>
+          <p class="command"><span>$</span> lintdrive-mcp</p>
+          <h3>Hand the folder to your agent</h3>
+          <p>The MCP server gives Claude Code, Codex or any MCP client read access to the one folder you choose, and nothing else on the machine.</p>
         </article>
       </div>
     </section>
 
-    <section class="storage" id="storage" aria-labelledby="storage-heading">
-      <div class="shell">
-        <div class="storage-layout">
-          <div>
-            <p class="label">Hosted storage</p>
-            <h2 id="storage-heading">20 GB, free.</h2>
-            <p class="storage-lead">Verify your email to open a private personal drive.</p>
-          </div>
-          <div class="storage-options">
-            <dl class="limits">
-              <div><dt>Per hosted upload</dt><dd>100 MB</dd></div>
-              <div><dt>Per device session</dt><dd>Up to 24 hours</dd></div>
-            </dl>
-            <div class="storage-actions">
-              <a class="button button-lime" href="/manage">Open my drive</a>
-              <p class="plans-link">Need more room? <a href="/pricing">See plans up to 1 TB</a></p>
-            </div>
-          </div>
+    <section class="mount-band" aria-labelledby="mount-title">
+      <div class="shell mount">
+        <div class="mount-copy">
+          <p class="label dot">Desktop app</p>
+          <h2 id="mount-title">Or mount it like a disk.</h2>
+          <p>The desktop app mounts a shared volume on macOS, Windows and Linux, so every tool and every agent sees ordinary files. File contents live in your own R2 bucket. Names and folders live in your own Postgres.</p>
+          <p>Reads are cached on your machine by default. After the first pass, walking a repository takes about as long as it does on a local disk.</p>
+          <p class="fine">Mounts run on storage you host. The hosted drive works through the browser and the CLI.</p>
         </div>
-
-        <section class="comparison" id="compare" aria-labelledby="comparison-heading">
-          <div class="comparison-heading">
-            <h3 id="comparison-heading">Compare file workflows.</h3>
-            <p>Sources checked <time datetime="2026-11-19">19 Nov 2026</time>.</p>
-          </div>
-          <div class="comparison-frame">
-            <table class="comparison-table" role="table" aria-labelledby="comparison-heading">
-              <thead role="rowgroup">
-                <tr role="row">
-                  <th scope="col" role="columnheader">Capability</th>
-                  <th scope="col" role="columnheader" class="comparison-lintdrive">
-                    <span class="comparison-brand"><span class="mark" aria-hidden="true"><svg><use href="#icon-mark"/></svg></span>LintDrive</span>
-                  </th>
-                  <th scope="col" role="columnheader">FlashDrive</th>
-                  <th scope="col" role="columnheader">BearDrive</th>
-                </tr>
-              </thead>
-              <tbody role="rowgroup">
-                <tr role="row">
-                  <th scope="row" role="rowheader"><span class="comparison-feature"><svg aria-hidden="true"><use href="#icon-mark"/></svg>File workflow</span></th>
-                  <td role="cell" class="comparison-lintdrive"><strong>Personal drive</strong><span>Upload and download copies</span></td>
-                  <td role="cell"><a href="https://docs.flashdrive.space/cli/mount-and-sync"><strong>Shared cloud drive</strong><span>Changes reach other mounts</span></a></td>
-                  <td role="cell"><a href="https://docs.beardrive.ai/"><strong>Synced projects</strong><span>Local copies with history</span></a></td>
-                </tr>
-                <tr role="row">
-                  <th scope="row" role="rowheader"><span class="comparison-feature"><svg aria-hidden="true"><use href="#icon-browser"/></svg>Browser</span></th>
-                  <td role="cell" class="comparison-lintdrive"><strong>Personal files</strong><span>Upload, download, delete</span></td>
-                  <td role="cell"><a href="https://docs.flashdrive.space/getting-started"><strong>Drive console</strong><span>Upload and organize files</span></a></td>
-                  <td role="cell"><a href="https://docs.beardrive.ai/reference/hub-config/#uploads"><strong>Project hub</strong><span>Browse, download, optional uploads</span></a></td>
-                </tr>
-                <tr role="row">
-                  <th scope="row" role="rowheader"><span class="comparison-feature"><svg aria-hidden="true"><use href="#icon-terminal"/></svg>Terminal</span></th>
-                  <td role="cell" class="comparison-lintdrive"><strong>Paired CLI</strong><span>Transfers after browser approval</span></td>
-                  <td role="cell"><a href="https://docs.flashdrive.space/cli/commands"><strong>File CLI</strong><span>File commands and mounts</span></a></td>
-                  <td role="cell"><a href="https://docs.beardrive.ai/manual/setup-by-hand/"><strong>Sync CLI</strong><span>Start and manage sync</span></a></td>
-                </tr>
-                <tr role="row">
-                  <th scope="row" role="rowheader"><span class="comparison-feature"><svg aria-hidden="true"><use href="#icon-mount"/></svg>Desktop</span></th>
-                  <td role="cell" class="comparison-lintdrive"><strong>JuiceFS mount</strong><span>Self-hosted on macOS, Windows, Linux</span></td>
-                  <td role="cell"><a href="https://docs.flashdrive.space/cli/mount-and-sync"><strong>Drive mount</strong><span>macOS and Linux</span></a></td>
-                  <td role="cell"><a href="https://docs.beardrive.ai/manual/install/"><strong>Synced folder</strong><span>macOS and Linux</span></a></td>
-                </tr>
-                <tr role="row">
-                  <th scope="row" role="rowheader"><span class="comparison-feature"><svg aria-hidden="true"><use href="#icon-agent"/></svg>Agent access</span></th>
-                  <td role="cell" class="comparison-lintdrive"><strong>Local MCP</strong><span>Chosen folder, read-only</span></td>
-                  <td role="cell"><a href="https://docs.flashdrive.space/mcp/permissions"><strong>Hosted MCP</strong><span>Read, search and permitted writes</span></a></td>
-                  <td role="cell"><a href="https://docs.beardrive.ai/guides/mcp/"><strong>Hub MCP</strong><span>Read or edit selected projects</span></a></td>
-                </tr>
-              </tbody>
-            </table>
-          </div>
-        </section>
+        <figure class="chart" aria-labelledby="walk-title">
+          <figcaption id="walk-title">Walk a 472-file repository, warm</figcaption>
+          <table class="bars">
+            <tbody>
+              <tr><th scope="row">Local SSD</th><td><svg class="bar" viewBox="0 0 100 6" preserveAspectRatio="none" aria-hidden="true"><rect class="track" width="100" height="6"/><rect width="4.8" height="6"/></svg></td><td class="value">3.6 ms</td></tr>
+              <tr class="us"><th scope="row">LintDrive mount</th><td><svg class="bar" viewBox="0 0 100 6" preserveAspectRatio="none" aria-hidden="true"><rect class="track" width="100" height="6"/><rect width="6.8" height="6"/></svg></td><td class="value">5.1 ms</td></tr>
+              <tr><th scope="row">Caching off</th><td><svg class="bar" viewBox="0 0 100 6" preserveAspectRatio="none" aria-hidden="true"><rect class="track" width="100" height="6"/><rect width="100.0" height="6"/></svg></td><td class="value">75.5 ms</td></tr>
+            </tbody>
+          </table>
+          <p class="chart-note">Median of 30 warm walks from a second mount on one Linux server. Postgres metadata, R2 objects, JuiceFS 1.4.2. A new file from another device appeared in about 0.6 s with caching on.</p>
+        </figure>
       </div>
     </section>
 
-    <section class="shell local" aria-labelledby="local-heading">
-      <h2 id="local-heading">Working locally?</h2>
-      <article>
-        <span class="feature-icon"><svg aria-hidden="true"><use href="#icon-mount"/></svg></span>
-        <h3>Mount a desktop volume.</h3>
-        <p>Mount an operator-managed JuiceFS volume on macOS, Windows, or Linux.</p>
-      </article>
-      <article>
-        <span class="feature-icon"><svg aria-hidden="true"><use href="#icon-agent"/></svg></span>
-        <h3>Give an agent a folder.</h3>
-        <p>Choose a local or mounted folder for the read-only MCP server. The agent can list directory entries and read text files.</p>
-      </article>
+    <section class="shell speed" id="speed" aria-labelledby="speed-title">
+      <p class="label dot">Measured</p>
+      <h2 id="speed-title">Faster where the file has to travel.</h2>
+      <p class="section-lead">The same files, sent from the same machines, to LintDrive and to FlashDrive.</p>
+      <table class="board">
+        <thead>
+          <tr><th scope="col">Transfer</th><th scope="col" class="us">LintDrive</th><th scope="col" class="bar-col"><span class="sr-only">Relative time</span></th><th scope="col">FlashDrive</th><th scope="col" class="times">Difference</th></tr>
+        </thead>
+        <tbody>
+          <tr><th scope="row">Upload a 161 MB model<small>From a Mac mini in Singapore</small></th><td class="us">3.5 s</td><td class="bar-col"><svg class="bar" viewBox="0 0 100 6" preserveAspectRatio="none" aria-hidden="true"><rect class="track" width="100" height="6"/><rect class="mine" width="3.2" height="6"/></svg><svg class="bar" viewBox="0 0 100 6" preserveAspectRatio="none" aria-hidden="true"><rect class="track" width="100" height="6"/><rect width="100.0" height="6"/></svg></td><td>110.1 s</td><td class="times">31× faster<small>upload</small></td></tr>
+          <tr><th scope="row">Download it again<small>Same Mac, checksum verified</small></th><td class="us">3.9 s</td><td class="bar-col"><svg class="bar" viewBox="0 0 100 6" preserveAspectRatio="none" aria-hidden="true"><rect class="track" width="100" height="6"/><rect class="mine" width="19.4" height="6"/></svg><svg class="bar" viewBox="0 0 100 6" preserveAspectRatio="none" aria-hidden="true"><rect class="track" width="100" height="6"/><rect width="100.0" height="6"/></svg></td><td>20.2 s</td><td class="times">5× faster<small>download</small></td></tr>
+          <tr><th scope="row">Upload a 1 KB note<small>From a server in Germany</small></th><td class="us">0.65 s</td><td class="bar-col"><svg class="bar" viewBox="0 0 100 6" preserveAspectRatio="none" aria-hidden="true"><rect class="track" width="100" height="6"/><rect class="mine" width="9.9" height="6"/></svg><svg class="bar" viewBox="0 0 100 6" preserveAspectRatio="none" aria-hidden="true"><rect class="track" width="100" height="6"/><rect width="100.0" height="6"/></svg></td><td>6.58 s</td><td class="times">10× faster<small>small files</small></td></tr>
+        </tbody>
+      </table>
+      <p class="chart-note">Rows one and two: the same Mac mini and the same file. LintDrive is the median of three runs over a private link to its Singapore server, and FlashDrive is one run to its hosted service. Row three: one server in Germany, 12 LintDrive runs and 3 FlashDrive runs. From Germany a 64 MB download took LintDrive 41 s and FlashDrive 8 s, since LintDrive stores files in Singapore.</p>
+    </section>
+
+    <section class="shell compare" id="compare" aria-labelledby="compare-title">
+      <p class="label dot">Compare</p>
+      <h2 id="compare-title">What each drive gives you.</h2>
+      <div class="table-scroll">
+        <table class="grid">
+          <thead>
+            <tr><th scope="col"><span class="sr-only">Capability</span></th><th scope="col" class="us">LintDrive</th><th scope="col">FlashDrive</th><th scope="col">BearDrive</th></tr>
+          </thead>
+          <tbody>
+            <tr><th scope="row">Files</th><td class="us"><b>Personal drive</b>Upload and download copies</td><td><b>Shared cloud drive</b>Changes reach other mounts</td><td><b>Synced projects</b>Local copies with history</td></tr>
+            <tr><th scope="row">Browser</th><td class="us"><b>Personal files</b>Upload, download, delete</td><td><b>Drive console</b>Upload and organize files</td><td><b>Project hub</b>Browse, download, optional uploads</td></tr>
+            <tr><th scope="row">Terminal</th><td class="us"><b>Paired CLI</b>Transfers after browser approval</td><td><b>File CLI</b>File commands and mounts</td><td><b>Sync CLI</b>Start and manage sync</td></tr>
+            <tr><th scope="row">Desktop</th><td class="us"><b>JuiceFS mount</b>Self-hosted on macOS, Windows, Linux</td><td><b>Drive mount</b>macOS and Linux</td><td><b>Synced folder</b>macOS and Linux</td></tr>
+            <tr><th scope="row">Agents</th><td class="us"><b>Local MCP</b>One chosen folder, read-only</td><td><b>Hosted MCP</b>Read, search and permitted writes</td><td><b>Hub MCP</b>Read or edit selected projects</td></tr>
+            <tr><th scope="row">Hosting</th><td class="us"><b>Hosted or your own</b>Portal and storage can run on your servers</td><td><b>Hosted</b>Managed service</td><td><b>Hosted or your own</b>Managed or self-hosted hub</td></tr>
+          </tbody>
+        </table>
+      </div>
+      <p class="chart-note">From each provider's public documentation, checked 19 November 2026.</p>
+    </section>
+
+    <section class="shell pricing" id="pricing" aria-labelledby="pricing-title">
+      <div class="pricing-head">
+        <div>
+          <p class="label dot">Pricing</p>
+          <h2 id="pricing-title">20 GB free. Then pay for space.</h2>
+        </div>
+        <p class="section-lead">Downloads are never metered, on any plan.</p>
+      </div>
+      <table class="plans">
+        <thead><tr><th scope="col">Plan</th><th scope="col">Space</th><th scope="col">Per month</th><th scope="col">Per GB</th></tr></thead>
+        <tbody>
+          <tr class="us"><th scope="row">Free</th><td>20 GB</td><td>$0</td><td>—</td></tr>
+          <tr><th scope="row">Plus</th><td>100 GB</td><td>$4</td><td>4¢</td></tr>
+          <tr><th scope="row">Pro</th><td>500 GB</td><td>$14</td><td>2.8¢</td></tr>
+          <tr><th scope="row">Max</th><td>1 TB</td><td>$26</td><td>2.6¢</td></tr>
+        </tbody>
+      </table>
+      <p class="chart-note">Paid plans are opening soon. <a href="/pricing">See what each plan covers</a></p>
     </section>
   </main>
 
-  <footer class="shell footer">
-    <a class="brand" href="#top" aria-label="LintDrive, back to top"><span class="mark"><svg aria-hidden="true"><use href="#icon-mark"/></svg></span>LintDrive</a>
-    <nav aria-label="Footer navigation">
-      <a href="#workflow">How it works</a>
-      <a href="#demo">Demo</a>
-      <a href="/pricing">Pricing</a>
-      <a href="https://lintlabs.org/">Lint Labs</a>
-    </nav>
-  </footer>
+  <div class="ink closing">
+    <div class="shell closing-inner">
+      <svg class="closing-mark" aria-hidden="true"><use href="#fibre-mark"/></svg>
+      <h2>Start with 20 GB.</h2>
+      <p>Verify your email and your drive is ready.</p>
+      <a class="button paper" href="/manage">Open your drive</a>
+    </div>
+    <footer class="shell footer">
+      <a class="lockup drive" href="/" aria-label="LintDrive home"><svg class="mark" aria-hidden="true"><use href="#fibre-mark"/></svg><span class="word"><b>lint</b>drive</span></a>
+      <nav aria-label="Footer navigation">
+        <a href="#how">How it works</a>
+        <a href="/pricing">Pricing</a>
+        <a href="/manage">Sign in</a>
+      </nav>
+      <a class="by" href="https://lintlabs.org/" aria-label="A LintLabs product"><span>A product of</span><span class="lockup labs"><svg class="mark" aria-hidden="true"><use href="#fibre-mark"/></svg><span class="word"><b>lint</b>labs</span></span></a>
+    </footer>
+  </div>
 
   <dialog id="film-dialog" aria-labelledby="film-title">
     <div class="dialog-head">
       <h2 id="film-title">LintDrive walkthrough</h2>
-      <button class="close" type="button" aria-label="Close walkthrough"><svg aria-hidden="true"><use href="#icon-close"/></svg></button>
+      <button class="close" type="button" aria-label="Close walkthrough">Close</button>
     </div>
-    <video id="film" controls playsinline preload="none" width="1920" height="1080">
+    <video id="film" controls playsinline preload="none" width="1920" height="1080" poster="/assets/site-v1/film-poster.jpg">
       <source src="/assets/site-v1/lintdrive-demo.mp4" type="video/mp4">
       <track kind="captions" src="/assets/site-v1/walkthrough.vtt" srclang="en" label="English" default>
     </video>
-    <p class="film-notes">32 seconds · <a href="/assets/site-v1/walkthrough.vtt" download>English captions</a> · <a href="/assets/site-v1/lintdrive-demo.mp4" download>Save video</a></p>
-    <details>
-      <summary>Transcript and credits</summary>
-      <p>Need a project brief on a second computer? Here’s how to move it with LintDrive. Choose the brief in your browser, then upload it. The file appears in your drive with a download link.</p>
-      <p>On your second computer, run the connection command. Review its name in your browser and approve the device. In the connected shell, download the brief. The copy on this device matches the one you uploaded.</p>
-      <p>Verify your email for twenty gigabytes of free storage. Each hosted upload can be up to one hundred megabytes.</p>
-      <p>Music excerpt adapted from “Fluidscape” by Kevin MacLeod. <a href="https://incompetech.com/music/royalty-free/index.html?isrc=USUAN1100393" rel="noreferrer">Track</a> · <a href="https://creativecommons.org/licenses/by/4.0/" rel="noreferrer">CC BY 4.0</a></p>
-    </details>
+    <p class="film-notes">32 seconds · English captions · Music excerpt adapted from “Fluidscape” by Kevin MacLeod, <a href="https://creativecommons.org/licenses/by/4.0/" rel="noreferrer">CC BY 4.0</a></p>
   </dialog>
 </body>
 </html>
