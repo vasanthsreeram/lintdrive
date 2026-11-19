@@ -1,0 +1,11 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 104 30" width="104" height="30" role="img" aria-labelledby="title desc">
+  <title id="title">CI checks</title>
+  <desc id="desc">CI checks</desc>
+  <style>.sans{font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Arial,sans-serif}.mono{font-family:'SFMono-Regular',Consolas,'Liberation Mono',monospace}</style>
+  <rect x="0.6" y="0.6" width="102.8" height="28.8" rx="6" fill="#EDF1E9" stroke="#a6b8a9" stroke-width="1"/>
+  <g transform="translate(9 6.4) scale(0.7083333333333334)" fill="none" stroke="#173b32" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+    <circle cx="12" cy="12" r="8.4"/>
+    <path d="m7.9 12 3 3 5.4-6"/>
+  </g>
+  <text x="31" y="20.3" class="sans" font-size="14" font-weight="650" fill="#173b32">CI checks</text>
+</svg>
