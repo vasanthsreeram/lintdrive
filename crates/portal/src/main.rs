@@ -134,6 +134,8 @@ fn app(state: Arc<Portal>) -> Router {
         .route("/", get(landing::page))
         .route("/assets/site-v1/lintdrive-demo.mp4", get(landing::demo))
         .route("/assets/site-v1/{file}", get(landing::asset))
+        .route("/pricing", get(pricing))
+        .route("/assets/pricing.css", get(pricing_css))
         .route("/manage", get(page))
         .route("/auth/login", get(workos::login))
         .route("/auth/callback", get(workos::callback))
@@ -186,6 +188,17 @@ async fn page(State(portal): PortalState, headers: HeaderMap) -> ApiResult<Respo
         browser_identity(&portal, &headers).await?;
     }
     Ok(Html(include_str!("web/index.html")).into_response())
+}
+
+async fn pricing() -> impl IntoResponse {
+    Html(include_str!("web/pricing.html"))
+}
+
+async fn pricing_css() -> impl IntoResponse {
+    (
+        [(header::CONTENT_TYPE, "text/css; charset=utf-8")],
+        include_str!("web/pricing.css"),
+    )
 }
 
 async fn css() -> impl IntoResponse {
@@ -556,6 +569,11 @@ async fn security_headers(request: axum::extract::Request, next: Next) -> Respon
     headers.insert(
         header::X_CONTENT_TYPE_OPTIONS,
         HeaderValue::from_static("nosniff"),
+    );
+    // Browsers ignore this header on the plain-HTTP loopback preview.
+    headers.insert(
+        header::STRICT_TRANSPORT_SECURITY,
+        HeaderValue::from_static("max-age=31536000"),
     );
     headers.insert(header::CONTENT_SECURITY_POLICY, HeaderValue::from_static(
         "default-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'"

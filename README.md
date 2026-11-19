@@ -83,7 +83,7 @@ Ask your agent **“What three topics does `brief.md` ask us to cover?”** It c
 
 | Access | Storage and permissions |
 | --- | --- |
-| [Hosted personal drive](https://drive.lintlabs.org/) | The browser and approved CLI share one email-verified account. 20 GB free per account, 100 MB per hosted upload, and up to 24 hours per device session. |
+| [Hosted personal drive](https://drive.lintlabs.org/) | The browser and approved CLI share one email-verified account. 20 GB free per account, 100 MB per hosted upload, and up to 24 hours per device session. [Paid plans](docs/pricing.md) go up to 1 TB. |
 | [Self-hosted desktop mount](docs/setup.md#start-the-desktop-app) | An operator-managed JuiceFS volume opens in the file manager on macOS, Windows, and Linux. Try a [local development volume](docs/setup.md#local-development-volume) or configure a [shared PostgreSQL and R2 volume](docs/setup.md#shared-postgres-and-r2-volume). |
 | [Local agent](docs/setup.md#connect-an-agent-over-mcp) | Read-only access to a chosen local or mounted folder. The server can list up to 200 names per call and read UTF-8 files up to 128 KiB. |
 
