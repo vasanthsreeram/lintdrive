@@ -59,34 +59,72 @@ impl Connections {
                  user_code TEXT UNIQUE NOT NULL,
                  label TEXT NOT NULL,
                  expires_at INTEGER NOT NULL,
-                 approved_by TEXT,
-                 account_id TEXT
+                 approved_by TEXT
              );
              CREATE TABLE IF NOT EXISTS devices (
                  id TEXT PRIMARY KEY NOT NULL,
                  token_hash TEXT UNIQUE NOT NULL,
                  label TEXT NOT NULL,
                  approved_by TEXT NOT NULL,
-                 expires_at INTEGER NOT NULL,
-                 account_id TEXT
+                 expires_at INTEGER NOT NULL
              );
              CREATE TABLE IF NOT EXISTS browser_sessions (
                  token_hash TEXT PRIMARY KEY NOT NULL,
                  email TEXT NOT NULL,
                  workos_session_id TEXT NOT NULL,
+                 expires_at INTEGER NOT NULL
+             );
+             CREATE TABLE IF NOT EXISTS personal_pairings (
+                 device_hash TEXT PRIMARY KEY NOT NULL,
+                 label TEXT NOT NULL,
                  expires_at INTEGER NOT NULL,
-                 account_id TEXT
+                 approved_by TEXT NOT NULL,
+                 account_id TEXT NOT NULL
+             );
+             CREATE TABLE IF NOT EXISTS personal_devices (
+                 id TEXT PRIMARY KEY NOT NULL,
+                 token_hash TEXT UNIQUE NOT NULL,
+                 label TEXT NOT NULL,
+                 approved_by TEXT NOT NULL,
+                 expires_at INTEGER NOT NULL,
+                 account_id TEXT NOT NULL
+             );
+             CREATE TABLE IF NOT EXISTS personal_browser_sessions (
+                 token_hash TEXT PRIMARY KEY NOT NULL,
+                 email TEXT NOT NULL,
+                 workos_session_id TEXT NOT NULL,
+                 expires_at INTEGER NOT NULL,
+                 account_id TEXT NOT NULL
              );",
         )?;
-        for table in ["pairings", "devices", "browser_sessions"] {
+        // Preserve operator records in their original tables so rollback cannot
+        // read a personal token as an operator token. Move the staging layout if present.
+        for (table, fields) in [
+            (
+                "pairings",
+                "device_hash, label, expires_at, approved_by, account_id",
+            ),
+            (
+                "devices",
+                "id, token_hash, label, approved_by, expires_at, account_id",
+            ),
+            (
+                "browser_sessions",
+                "token_hash, email, workos_session_id, expires_at, account_id",
+            ),
+        ] {
             let exists: bool = tx.query_row(
                 "SELECT EXISTS(SELECT 1 FROM pragma_table_info(?1) WHERE name = 'account_id')",
                 [table],
                 |row| row.get(0),
             )?;
-            if !exists {
+            if exists {
                 tx.execute(
-                    &format!("ALTER TABLE {table} ADD COLUMN account_id TEXT"),
+                    &format!("INSERT INTO personal_{table} ({fields}) +                              SELECT {fields} FROM {table} WHERE account_id IS NOT NULL"),
+                    [],
+                )?;
+                tx.execute(
+                    &format!("DELETE FROM {table} WHERE account_id IS NOT NULL"),
                     [],
                 )?;
             }
@@ -101,7 +139,15 @@ impl Connections {
         let tx = db.transaction()?;
         let now = now();
         tx.execute("DELETE FROM pairings WHERE expires_at <= ?1", [now])?;
-        let active: u32 = tx.query_row("SELECT count(*) FROM pairings", [], |row| row.get(0))?;
+        tx.execute(
+            "DELETE FROM personal_pairings WHERE expires_at <= ?1",
+            [now],
+        )?;
+        let active: u32 = tx.query_row(
+            "SELECT (SELECT count(*) FROM pairings) + (SELECT count(*) FROM personal_pairings)",
+            [],
+            |row| row.get(0),
+        )?;
         if active >= 64 {
             return Ok(None);
         }
@@ -137,12 +183,27 @@ impl Connections {
     }
 
     pub fn approve(&self, code: &str, identity: &Identity) -> rusqlite::Result<bool> {
-        let changed = self.0.lock().expect("connection registry mutex").execute(
-            "UPDATE pairings SET approved_by = ?1, account_id = ?2 WHERE user_code = ?3
-             AND expires_at > ?4 AND approved_by IS NULL",
-            params![identity.email, identity.account_id, code, now()],
-        )?;
-        Ok(changed == 1)
+        let mut db = self.0.lock().expect("connection registry mutex");
+        if let Some(account_id) = &identity.account_id {
+            let tx = db.transaction()?;
+            let changed = tx.execute(
+                "INSERT INTO personal_pairings (device_hash, label, expires_at, approved_by, account_id)
+                 SELECT device_hash, label, expires_at, ?1, ?2 FROM pairings
+                 WHERE user_code = ?3 AND expires_at > ?4 AND approved_by IS NULL",
+                params![identity.email, account_id, code, now()],
+            )?;
+            if changed == 1 {
+                tx.execute("DELETE FROM pairings WHERE user_code = ?1", [code])?;
+            }
+            tx.commit()?;
+            Ok(changed == 1)
+        } else {
+            Ok(db.execute(
+                "UPDATE pairings SET approved_by = ?1 WHERE user_code = ?2
+                 AND expires_at > ?3 AND approved_by IS NULL",
+                params![identity.email, code, now()],
+            )? == 1)
+        }
     }
 
     pub fn exchange(&self, code: &str) -> rusqlite::Result<Exchange> {
@@ -152,8 +213,11 @@ impl Connections {
         let now = now();
         let row: Option<(String, Option<String>, Option<String>)> = tx
             .query_row(
-                "SELECT label, approved_by, account_id
-                 FROM pairings WHERE device_hash = ?1 AND expires_at > ?2",
+                "SELECT label, approved_by, NULL FROM pairings
+                 WHERE device_hash = ?1 AND expires_at > ?2
+                 UNION ALL
+                 SELECT label, approved_by, account_id FROM personal_pairings
+                 WHERE device_hash = ?1 AND expires_at > ?2",
                 params![code_hash, now],
                 |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
             )
@@ -165,27 +229,38 @@ impl Connections {
         };
 
         let token = random_hex::<32>();
-        tx.execute("DELETE FROM pairings WHERE device_hash = ?1", [code_hash])?;
-        tx.execute("DELETE FROM devices WHERE expires_at <= ?1", [now])?;
-        tx.execute(
-            "INSERT INTO devices (id, token_hash, label, approved_by, expires_at, account_id)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
-            params![
-                random_hex::<16>(),
-                hash(&token),
-                label,
-                approver,
-                now + SESSION_SECONDS,
-                account_id
-            ],
-        )?;
+        let id = random_hex::<16>();
+        let token_hash = hash(&token);
+        let expires_at = now + SESSION_SECONDS;
+        if let Some(account_id) = account_id {
+            tx.execute(
+                "DELETE FROM personal_pairings WHERE device_hash = ?1",
+                [code_hash],
+            )?;
+            tx.execute("DELETE FROM personal_devices WHERE expires_at <= ?1", [now])?;
+            tx.execute(
+                "INSERT INTO personal_devices (id, token_hash, label, approved_by, expires_at, account_id)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+                params![id, token_hash, label, approver, expires_at, account_id],
+            )?;
+        } else {
+            tx.execute("DELETE FROM pairings WHERE device_hash = ?1", [code_hash])?;
+            tx.execute("DELETE FROM devices WHERE expires_at <= ?1", [now])?;
+            tx.execute(
+                "INSERT INTO devices (id, token_hash, label, approved_by, expires_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5)",
+                params![id, token_hash, label, approver, expires_at],
+            )?;
+        }
         tx.commit()?;
         Ok(Exchange::Ready(token))
     }
 
     pub fn device_identity(&self, token: &str) -> rusqlite::Result<Option<Identity>> {
         self.0.lock().expect("connection registry mutex").query_row(
-            "SELECT approved_by, account_id FROM devices WHERE token_hash = ?1 AND expires_at > ?2",
+            "SELECT approved_by, NULL FROM devices WHERE token_hash = ?1 AND expires_at > ?2
+             UNION ALL
+             SELECT approved_by, account_id FROM personal_devices WHERE token_hash = ?1 AND expires_at > ?2",
             params![hash(token), now()],
             |row| Ok(Identity { email: row.get(0)?, account_id: row.get(1)? }),
         ).optional()
@@ -194,8 +269,10 @@ impl Connections {
     pub fn list(&self, identity: &Identity) -> rusqlite::Result<Vec<Device>> {
         let db = self.0.lock().expect("connection registry mutex");
         let mut stmt = db.prepare(
-            "SELECT id, label, approved_by, expires_at FROM devices WHERE expires_at > ?1
-             AND account_id IS ?2
+            "SELECT id, label, approved_by, expires_at FROM devices WHERE expires_at > ?1 AND ?2 IS NULL
+             UNION ALL
+             SELECT id, label, approved_by, expires_at FROM personal_devices
+             WHERE expires_at > ?1 AND account_id = ?2
              ORDER BY expires_at DESC, label",
         )?;
         stmt.query_map(params![now(), identity.account_id], |row| {
@@ -210,18 +287,28 @@ impl Connections {
     }
 
     pub fn revoke(&self, id: &str, identity: &Identity) -> rusqlite::Result<bool> {
-        Ok(self.0.lock().expect("connection registry mutex").execute(
-            "DELETE FROM devices WHERE id = ?1 AND account_id IS ?2",
-            params![id, identity.account_id],
-        )? == 1)
+        let db = self.0.lock().expect("connection registry mutex");
+        let changed = if let Some(account_id) = &identity.account_id {
+            db.execute(
+                "DELETE FROM personal_devices WHERE id = ?1 AND account_id = ?2",
+                params![id, account_id],
+            )?
+        } else {
+            db.execute("DELETE FROM devices WHERE id = ?1", [id])?
+        };
+        Ok(changed == 1)
     }
 
     pub fn disconnect(&self, token: &str) -> rusqlite::Result<()> {
-        self.0
-            .lock()
-            .expect("connection registry mutex")
-            .execute("DELETE FROM devices WHERE token_hash = ?1", [hash(token)])?;
-        Ok(())
+        let mut db = self.0.lock().expect("connection registry mutex");
+        let tx = db.transaction()?;
+        let token_hash = hash(token);
+        tx.execute(
+            "DELETE FROM personal_devices WHERE token_hash = ?1",
+            [&token_hash],
+        )?;
+        tx.execute("DELETE FROM devices WHERE token_hash = ?1", [&token_hash])?;
+        tx.commit()
     }
 
     pub fn start_browser_session(
@@ -232,16 +319,29 @@ impl Connections {
     ) -> rusqlite::Result<String> {
         let mut db = self.0.lock().expect("connection registry mutex");
         let tx = db.transaction()?;
-        tx.execute(
-            "DELETE FROM browser_sessions WHERE expires_at <= ?1",
-            [now()],
-        )?;
         let token = random_hex::<32>();
-        tx.execute(
-            "INSERT INTO browser_sessions (token_hash, email, workos_session_id, expires_at, account_id)
-             VALUES (?1, ?2, ?3, ?4, ?5)",
-            params![hash(&token), identity.email, session_id, expires_at, identity.account_id],
-        )?;
+        let token_hash = hash(&token);
+        if let Some(account_id) = &identity.account_id {
+            tx.execute(
+                "DELETE FROM personal_browser_sessions WHERE expires_at <= ?1",
+                [now()],
+            )?;
+            tx.execute(
+                "INSERT INTO personal_browser_sessions (token_hash, email, workos_session_id, expires_at, account_id)
+                 VALUES (?1, ?2, ?3, ?4, ?5)",
+                params![token_hash, identity.email, session_id, expires_at, account_id],
+            )?;
+        } else {
+            tx.execute(
+                "DELETE FROM browser_sessions WHERE expires_at <= ?1",
+                [now()],
+            )?;
+            tx.execute(
+                "INSERT INTO browser_sessions (token_hash, email, workos_session_id, expires_at)
+                 VALUES (?1, ?2, ?3, ?4)",
+                params![token_hash, identity.email, session_id, expires_at],
+            )?;
+        }
         tx.commit()?;
         Ok(token)
     }
@@ -251,23 +351,38 @@ impl Connections {
             .lock()
             .expect("connection registry mutex")
             .query_row(
-                "SELECT email, account_id FROM browser_sessions WHERE token_hash = ?1 AND expires_at > ?2",
+                "SELECT email, NULL FROM browser_sessions WHERE token_hash = ?1 AND expires_at > ?2
+                 UNION ALL
+                 SELECT email, account_id FROM personal_browser_sessions
+                 WHERE token_hash = ?1 AND expires_at > ?2",
                 params![hash(token), now()],
-                |row| Ok(Identity { email: row.get(0)?, account_id: row.get(1)? }),
+                |row| {
+                    Ok(Identity {
+                        email: row.get(0)?,
+                        account_id: row.get(1)?,
+                    })
+                },
             )
             .optional()
     }
 
     pub fn end_browser_session(&self, token: &str) -> rusqlite::Result<Option<String>> {
-        self.0
-            .lock()
-            .expect("connection registry mutex")
-            .query_row(
+        let db = self.0.lock().expect("connection registry mutex");
+        let token_hash = hash(token);
+        let personal = db.query_row(
+            "DELETE FROM personal_browser_sessions WHERE token_hash = ?1 RETURNING workos_session_id",
+            [&token_hash], |row| row.get(0),
+        ).optional()?;
+        if personal.is_some() {
+            Ok(personal)
+        } else {
+            db.query_row(
                 "DELETE FROM browser_sessions WHERE token_hash = ?1 RETURNING workos_session_id",
-                [hash(token)],
+                [&token_hash],
                 |row| row.get(0),
             )
             .optional()
+        }
     }
 }
 
@@ -295,6 +410,7 @@ pub(crate) fn now() -> i64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::json;
 
     #[test]
     fn migration_preserves_legacy_operator_device_scope() {
@@ -329,5 +445,101 @@ mod tests {
         assert!(registry.list(&personal).unwrap().is_empty());
         assert!(!registry.revoke("existing", &personal).unwrap());
         assert!(registry.revoke("existing", &owner).unwrap());
+    }
+
+    #[tokio::test]
+    #[ignore = "requires a copy of the production portal executable that predates personal storage"]
+    async fn rollback_binary_cannot_use_personal_credentials() {
+        let file = tempfile::NamedTempFile::new().unwrap();
+        let registry = Connections::open(file.path()).unwrap();
+        let personal = Identity {
+            email: "personal@example.test".into(),
+            account_id: Some("fixture-account".into()),
+        };
+        let operator = Identity::operator("owner@example.test".into());
+        let (personal_token, owner_token) =
+            (pair(&registry, &personal), pair(&registry, &operator));
+        let pending = registry
+            .start("Unexchanged personal pairing")
+            .unwrap()
+            .unwrap();
+        assert!(registry.approve(&pending.user_code, &personal).unwrap());
+        drop(registry);
+
+        let port = std::net::TcpListener::bind("127.0.0.1:0")
+            .unwrap()
+            .local_addr()
+            .unwrap();
+        let origin = format!("http://{port}");
+        let old_binary = std::env::var_os("LINTDRIVE_TEST_LEGACY_BINARY").unwrap();
+        let child = std::process::Command::new(old_binary)
+            .env_clear()
+            .env("LINTDRIVE_LOCAL_PREVIEW", "1")
+            .env("LINTDRIVE_PORTAL_BIND", port.to_string())
+            .env("LINTDRIVE_CONNECTION_DB", file.path())
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .spawn()
+            .unwrap();
+        let _legacy = LegacyProcess(child);
+        let http = reqwest::Client::new();
+        tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            loop {
+                if let Ok(response) = http.get(format!("{origin}/healthz")).send().await
+                    && response.status().is_success()
+                {
+                    return;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+            }
+        })
+        .await
+        .unwrap();
+        let stores = format!("{origin}/api/storage");
+        assert_eq!(
+            http.get(&stores)
+                .bearer_auth(personal_token)
+                .send()
+                .await
+                .unwrap()
+                .status(),
+            reqwest::StatusCode::UNAUTHORIZED,
+        );
+        assert_eq!(
+            http.get(&stores)
+                .bearer_auth(owner_token)
+                .send()
+                .await
+                .unwrap()
+                .status(),
+            reqwest::StatusCode::OK,
+        );
+        assert_eq!(
+            http.post(format!("{origin}/api/device/token"))
+                .json(&json!({"device_code": pending.device_code}))
+                .send()
+                .await
+                .unwrap()
+                .status(),
+            reqwest::StatusCode::BAD_REQUEST,
+        );
+    }
+
+    fn pair(registry: &Connections, identity: &Identity) -> String {
+        let pairing = registry.start("Device").unwrap().unwrap();
+        assert!(registry.approve(&pairing.user_code, identity).unwrap());
+        let Exchange::Ready(token) = registry.exchange(&pairing.device_code).unwrap() else {
+            panic!("Pairing did not produce a device token");
+        };
+        token
+    }
+
+    struct LegacyProcess(std::process::Child);
+
+    impl Drop for LegacyProcess {
+        fn drop(&mut self) {
+            let _ = self.0.kill();
+            let _ = self.0.wait();
+        }
     }
 }
