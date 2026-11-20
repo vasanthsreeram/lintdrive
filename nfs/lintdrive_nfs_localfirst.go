@@ -100,6 +100,9 @@ const (
 	// (about 1.5 s at 200 ms), so it is generous.
 	lfFetchTimeout = 10 * time.Second
 	lfQuiet        = 300 * time.Millisecond
+	// Listings re-read in the background are those used in the last few
+	// seconds; others are read again when next used.
+	lfRefreshUsed = 5 * time.Second
 )
 
 var lfDebug = os.Getenv("LINTDRIVE_LF_DEBUG") != ""
@@ -149,6 +152,7 @@ type localFirst struct {
 	pinned    map[string]lfPinned // directory attributes as of a listing just served
 
 	copyMu sync.Mutex
+	bgSem  chan struct{} // background listing reads (refresh, read-ahead) at once
 	wake   chan struct{}
 	stop   chan struct{}
 	done   chan struct{}
@@ -168,7 +172,7 @@ func newLocalFirst(lower lfLower, dir, device string) (*localFirst, error) {
 		lower: lower, dir: dir, upper: filepath.Join(dir, "upper"), device: device,
 		known: map[string]*lfSig{}, knownAt: map[string]time.Time{}, dirty: map[string]bool{},
 		gen: map[string]uint64{}, touched: map[string]time.Time{}, sent: map[uint64]*lfSig{}, white: map[string]bool{}, opaque: map[string]bool{},
-		listings: map[string]*lfListing{}, pinned: map[string]lfPinned{}, wake: make(chan struct{}, 1),
+		bgSem: make(chan struct{}, 4), listings: map[string]*lfListing{}, pinned: map[string]lfPinned{}, wake: make(chan struct{}, 1),
 		stop: make(chan struct{}), done: make(chan struct{}), online: true,
 	}
 	for _, d := range []string{l.upper, filepath.Join(dir, "tmp")} {
@@ -470,6 +474,16 @@ func (l *localFirst) fetchRoot() (os.FileInfo, error) {
 func (l *localFirst) listing(d string) (map[string]os.FileInfo, error) {
 	l.lmu.Lock()
 	c, ok := l.listings[d]
+	if ok && time.Since(c.fetched) > 2*lfRefreshUsed && time.Since(l.fetchFail) > lfRefreshUsed {
+		// Not refreshed lately: read it again, or use it as it is if the
+		// shared volume does not answer.
+		l.lmu.Unlock()
+		if ents, err := l.fetchInto(d); err == nil {
+			return ents, nil
+		}
+		l.lmu.Lock()
+		c, ok = l.listings[d]
+	}
 	if ok {
 		c.used = time.Now()
 		ents := c.ents
@@ -499,7 +513,6 @@ func (l *localFirst) listing(d string) (map[string]os.FileInfo, error) {
 // walk of the tree will want them next. A subdirectory's own
 // subdirectories are read ahead when it is first used.
 func (l *localFirst) readAhead(ents map[string]os.FileInfo, d string) {
-	sem := make(chan struct{}, 8)
 	var wg sync.WaitGroup
 	n := 0
 	for name, fi := range ents {
@@ -515,10 +528,10 @@ func (l *localFirst) readAhead(ents map[string]os.FileInfo, d string) {
 		}
 		n++
 		wg.Add(1)
-		sem <- struct{}{}
+		l.bgSem <- struct{}{}
 		go func(child string) {
 			defer wg.Done()
-			defer func() { <-sem }()
+			defer func() { <-l.bgSem }()
 			if _, err := l.fetchInto(child); err == nil {
 				l.lmu.Lock()
 				if c, ok := l.listings[child]; ok {
@@ -652,22 +665,35 @@ func (l *localFirst) refresh() {
 	l.lmu.Lock()
 	var dirs []string
 	now := time.Now()
+	l.lmu.Unlock()
+	// Directories holding clean local copies stay cached and checked, so
+	// another device's edit replaces the copy.
+	l.mu.Lock()
+	holding := map[string]bool{}
+	for k, sig := range l.known {
+		if sig != nil && !l.dirty[k] {
+			holding[path.Dir(k)] = true
+		}
+	}
+	l.mu.Unlock()
+	l.lmu.Lock()
 	for d, c := range l.listings {
-		if now.Sub(c.used) > lfListingTTL {
+		if now.Sub(c.used) > lfListingTTL && !holding[d] {
 			delete(l.listings, d)
 			continue
 		}
-		dirs = append(dirs, d)
+		if now.Sub(c.used) <= lfRefreshUsed || now.Sub(c.fetched) >= lfRefreshUsed {
+			dirs = append(dirs, d)
+		}
 	}
 	l.lmu.Unlock()
-	sem := make(chan struct{}, 8)
 	var wg sync.WaitGroup
 	for _, d := range dirs {
 		wg.Add(1)
-		sem <- struct{}{}
+		l.bgSem <- struct{}{}
 		go func(d string) {
 			defer wg.Done()
-			defer func() { <-sem }()
+			defer func() { <-l.bgSem }()
 			start := time.Now()
 			ents, self, err := l.fetch(d)
 			if err != nil {
