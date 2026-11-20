@@ -888,3 +888,33 @@ async fn wait_for_quota(http: &Client, origin: &str, cookie: &str, expected: u64
     .await
     .expect("portal reservation did not reach expected state");
 }
+
+fn application(client_id: &str, directory: &str) -> WorkOs {
+    WorkOs {
+        client_id: client_id.into(),
+        directory: directory.into(),
+        api_key: None,
+        approvers: vec!["fixture-operator@example.test".into()],
+        google_sign_in: false,
+        http: reqwest::Client::new(),
+    }
+}
+
+#[test]
+fn the_sign_in_page_names_the_lint_labs_account_only_in_the_shared_environment() {
+    let own = application("client_01LINTDRIVE", "client_01LINTDRIVE").sign_in_page();
+    assert!(!own.contains("Lint Labs account"));
+    assert!(!own.contains("<!--"));
+    let shared = application("client_01LINTDRIVE", "client_01LINTLABS").sign_in_page();
+    assert!(shared.contains("Use your Lint Labs account"));
+    assert!(shared.contains("Scribe and Learn"));
+    assert!(!shared.contains("<!--"));
+}
+
+#[test]
+fn client_ids_are_checked_before_use() {
+    assert!(valid_client_id("client_01M519RNJ1P0VG7M3E02SPMWK4"));
+    assert!(!valid_client_id("client_"));
+    assert!(!valid_client_id("client_01/../x"));
+    assert!(!valid_client_id("01M519RNJ1P0VG7M3E02SPMWK4"));
+}

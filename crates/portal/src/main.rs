@@ -1,5 +1,6 @@
 mod access;
 mod connections;
+mod identities;
 mod landing;
 mod storage;
 mod tenants;
@@ -198,14 +199,7 @@ async fn page(State(portal): PortalState, headers: HeaderMap) -> ApiResult<Respo
         match browser_identity(&portal, &headers).await {
             Ok(_) => {}
             Err(ApiError(StatusCode::UNAUTHORIZED, _)) => {
-                let google = if workos.google_sign_in() {
-                    r#"<a class="action account-option" href="/auth/login?provider=google">Continue with Google</a>"#
-                } else {
-                    ""
-                };
-                let page =
-                    include_str!("web/sign-in.html").replace("<!-- google-sign-in -->", google);
-                return Ok(Html(page).into_response());
+                return Ok(Html(workos.sign_in_page()).into_response());
             }
             Err(error) => return Err(error),
         }
