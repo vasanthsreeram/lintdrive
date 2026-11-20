@@ -414,7 +414,7 @@ func (m *rpcMeta) doGetAttr(ctx Context, inode Ino, attr *Attr) syscall.Errno {
 	r, st := m.callErrno(m.attrReq("doGetAttr", ctx, inode, attr))
 	if st == 0 {
 		if r.Attr.Typ == TypeDirectory {
-			m.cache.putAttr(inode, &r.Attr)
+			m.cache.putAttr(inode, &r.Attr, rpcListTTL)
 		}
 		if attr != nil {
 			*attr = r.Attr
@@ -470,9 +470,6 @@ func (m *rpcMeta) doLookup(ctx Context, parent Ino, name string, inode *Ino, att
 		if attr != nil {
 			*attr = r.Attr
 			m.of.Update(r.Ino, attr)
-			if r.Attr.Typ == TypeDirectory {
-				m.cache.putEntry(parent, name, r.Ino, &r.Attr)
-			}
 		}
 	case syscall.ENOENT:
 		m.cache.putMissing(parent, name)
@@ -1464,13 +1461,13 @@ func (c *rpcCache) getAttr(ino Ino) (Attr, bool) {
 	return a.attr, true
 }
 
-func (c *rpcCache) putAttr(ino Ino, attr *Attr) {
+func (c *rpcCache) putAttr(ino Ino, attr *Attr, ttl time.Duration) {
 	if ino == 0 || !attr.Full {
 		return
 	}
 	now := time.Now()
 	c.Lock()
-	c.attrs[ino] = rpcAttr{*attr, now.Add(rpcCacheTTL)}
+	c.attrs[ino] = rpcAttr{*attr, now.Add(ttl)}
 	c.prune(now)
 	c.Unlock()
 }
