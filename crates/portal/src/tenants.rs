@@ -13,7 +13,6 @@ use rusty_s3::{
     actions::{CreateMultipartUpload, ListParts, PartsContent},
 };
 use serde::{Deserialize, Serialize};
-use sha2::{Digest, Sha256};
 use tokio::sync::Semaphore;
 use tokio_postgres::{Config, NoTls, Row};
 use url::Url;
@@ -257,7 +256,10 @@ impl Tenants {
         objects.probe().await?;
         db.get()
             .await?
-            .batch_execute(include_str!("tenants.sql"))
+            .batch_execute(concat!(
+                include_str!("tenants.sql"),
+                include_str!("identities.sql")
+            ))
             .await?;
         let tenant = Self {
             db,
@@ -312,30 +314,14 @@ impl Tenants {
         self
     }
 
+    /// The account a verified WorkOS identity opens; see [`crate::identities::link`].
     pub async fn provision(
         &self,
-        client_id: &str,
+        directory: &str,
         subject: &str,
         email: &str,
     ) -> ApiResult<String> {
-        let mut hasher = Sha256::new();
-        hasher.update(client_id.as_bytes());
-        hasher.update([0]);
-        hasher.update(subject.as_bytes());
-        let id = format!("{:x}", hasher.finalize());
-        self.db
-            .get()
-            .await
-            .map_err(|_| unavailable())?
-            .execute(
-                "INSERT INTO lintdrive_accounts (id, email) VALUES ($1, $2)
-             ON CONFLICT (id) DO UPDATE SET email = excluded.email
-             WHERE lintdrive_accounts.email IS DISTINCT FROM excluded.email",
-                &[&id, &email],
-            )
-            .await
-            .map_err(|_| unavailable())?;
-        Ok(id)
+        crate::identities::link(&self.db, directory, subject, email).await
     }
 
     pub async fn quota(&self, id: &str) -> ApiResult<Quota> {

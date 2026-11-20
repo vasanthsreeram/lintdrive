@@ -29,6 +29,10 @@ const SESSION: &str = "__Host-lintdrive-session";
 
 pub struct WorkOs {
     client_id: String,
+    /// The client ID of the WorkOS environment's default application. Every
+    /// application in an environment shares it as the token issuer, and it names
+    /// the directory LintDrive's identities belong to.
+    directory: String,
     api_key: Option<String>,
     approvers: Vec<String>,
     google_sign_in: bool,
@@ -63,16 +67,18 @@ impl WorkOs {
             .filter(|email| !email.is_empty())
             .map(str::to_ascii_lowercase)
             .collect();
-        if !client_id.strip_prefix("client_").is_some_and(|suffix| {
-            !suffix.is_empty() && suffix.bytes().all(|byte| byte.is_ascii_alphanumeric())
-        }) || approvers.is_empty()
-        {
+        let directory = env::var("LINTDRIVE_WORKOS_ENVIRONMENT_CLIENT_ID")
+            .ok()
+            .filter(|id| !id.is_empty())
+            .unwrap_or_else(|| client_id.clone());
+        if !valid_client_id(&client_id) || !valid_client_id(&directory) || approvers.is_empty() {
             return Err(
                 "Configure the WorkOS Client ID and at least one workspace approver.".into(),
             );
         }
         Ok(Self {
             client_id,
+            directory,
             api_key: env::var("WORKOS_API_KEY")
                 .ok()
                 .filter(|key| !key.is_empty()),
@@ -91,6 +97,28 @@ impl WorkOs {
 
     pub fn google_sign_in(&self) -> bool {
         self.google_sign_in
+    }
+
+    /// LintDrive shares a WorkOS environment with other Lint Labs apps when its
+    /// application is not the environment's default one.
+    fn shared_environment(&self) -> bool {
+        self.directory != self.client_id
+    }
+
+    pub fn sign_in_page(&self) -> String {
+        let google = if self.google_sign_in {
+            r#"<a class="action account-option" href="/auth/login?provider=google">Continue with Google</a>"#
+        } else {
+            ""
+        };
+        let account = if self.shared_environment() {
+            r#"<p>Use your Lint Labs account. It is the same one you use for Scribe and Learn.</p>"#
+        } else {
+            ""
+        };
+        include_str!("web/sign-in.html")
+            .replace("<!-- google-sign-in -->", google)
+            .replace("<!-- lint-labs-account -->", account)
     }
 
     async fn exchange(&self, code: &str, verifier: &str) -> ApiResult<AuthenticatedUser> {
@@ -135,17 +163,23 @@ impl WorkOs {
         let key =
             DecodingKey::from_jwk(keys.find(&kid).ok_or_else(invalid)?).map_err(|_| invalid())?;
         let mut validation = Validation::new(Algorithm::RS256);
-        let issuer = format!("{WORKOS}/user_management/{}", self.client_id);
+        let issuer = format!("{WORKOS}/user_management/{}", self.directory);
         validation.set_issuer(&[issuer]);
         validation.set_required_spec_claims(&["sub", "iss", "exp"]);
-        validation.set_audience(&[&self.client_id]);
+        validation.set_audience(&[&self.client_id, &self.directory]);
         // WorkOS AuthKit access tokens do not require an aud claim. If present,
-        // jsonwebtoken verifies it against the client ID above.
+        // jsonwebtoken verifies it against this application or its environment.
         validation.leeway = 0;
         decode::<Claims>(token, &key, &validation)
             .map(|data| data.claims)
             .map_err(|_| invalid())
     }
+}
+
+fn valid_client_id(id: &str) -> bool {
+    id.strip_prefix("client_").is_some_and(|suffix| {
+        !suffix.is_empty() && suffix.bytes().all(|byte| byte.is_ascii_alphanumeric())
+    })
 }
 
 fn configured(portal: &Portal) -> ApiResult<&WorkOs> {
@@ -311,7 +345,7 @@ async fn signed_in(
         Some(Identity::operator(email))
     } else if let Some(tenants) = &portal.tenants {
         let id = tenants
-            .provision(&workos.client_id, &claims.sub, &email)
+            .provision(&workos.directory, &claims.sub, &email)
             .await?;
         Some(Identity {
             email,
