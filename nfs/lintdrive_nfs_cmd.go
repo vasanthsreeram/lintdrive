@@ -11,6 +11,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/go-git/go-billy/v5"
 	"github.com/juicedata/juicefs/pkg/chunk"
 	"github.com/juicedata/juicefs/pkg/fs"
 	"github.com/juicedata/juicefs/pkg/meta"
@@ -52,6 +53,14 @@ func cmdNFS() *cli.Command {
 			Value: "1s",
 			Usage: "keep a file open for writing between NFS WRITE calls and flush it after this much idle time (0 flushes every WRITE)",
 		},
+		&cli.StringFlag{
+			Name:  "local-first",
+			Usage: "answer changes from this local directory and upload them in the background (see docs/local-first.md); off by default",
+		},
+		&cli.StringFlag{
+			Name:  "device-name",
+			Usage: "name used for conflict copies in local-first mode, as in name (from DEVICE).ext (default: host name)",
+		},
 	}
 	return &cli.Command{
 		Name:      "nfs",
@@ -81,6 +90,18 @@ func nfsServe(c *cli.Context) error {
 	var bfs *jfsBilly
 	jfs, blob := nfsInitForSvc(c, c.String("mountpoint"), metaUrl, listenAddr)
 	bfs = newJfsBilly(jfs, flushDelay)
+	var served billy.Filesystem = bfs
+	var lf *localFirst
+	if dir := c.String("local-first"); dir != "" {
+		lfLogf = logger.Infof
+		var err error
+		if lf, err = newLocalFirst(bfs, dir, c.String("device-name")); err != nil {
+			logger.Fatalf("local-first: %s", err)
+		}
+		lf.start()
+		served = lf
+		logger.Infof("Local-first: changes kept in %s and uploaded in the background", dir)
+	}
 
 	// Unlike initForSvc, flush buffered writes before the process exits.
 	signal.Ignore(syscall.SIGPIPE)
@@ -89,6 +110,9 @@ func nfsServe(c *cli.Context) error {
 	go func() {
 		sig := <-signals
 		logger.Infof("Received signal %s, flushing and exiting...", sig.String())
+		if lf != nil {
+			lf.close()
+		}
 		bfs.flushAll()
 		if err := jfs.Meta().CloseSession(); err != nil {
 			logger.Errorf("close session: %s", err)
@@ -101,7 +125,7 @@ func nfsServe(c *cli.Context) error {
 	if err != nil {
 		logger.Fatalf("listen on %s: %s", listenAddr, err)
 	}
-	handler := nfshelper.NewCachingHandler(nfshelper.NewNullAuthHandler(bfs), c.Int("handle-limit"))
+	handler := nfshelper.NewCachingHandler(nfshelper.NewNullAuthHandler(served), c.Int("handle-limit"))
 	logger.Infof("NFS server listening on %s", listener.Addr())
 	err = nfs.Serve(listener, handler)
 	bfs.flushAll()

@@ -18,6 +18,11 @@ mount_nfs -o port=19003,mountport=19003,tcp,vers=3,nolocks,locallocks,actimeo=1,
 
 The server has no authentication. It must listen on `127.0.0.1` only.
 
+Add `--local-first ~/.lintdrive/local` to answer changes from a folder on this
+computer and upload them in the background, with a crash-safe journal,
+offline writes and conflict copies. See [local-first mode](../docs/local-first.md).
+`nfs/localfirst_test/run.sh` runs its unit tests without building JuiceFS.
+
 ## How it works
 
 `build.sh` clones JuiceFS 1.4.2, copies `lintdrive_nfs_cmd.go` and
