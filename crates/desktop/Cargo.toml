@@ -6,6 +6,15 @@ edition.workspace = true
 [dependencies]
 eframe = { version = "0.33.3", default-features = false, features = ["accesskit", "default_fonts", "glow", "wayland", "x11"] }
 lintdrive-core = { path = "../core" }
+lintdrive-sync = { path = "../sync" }
+webbrowser = "1.2"
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
+
+[target.'cfg(not(target_os = "linux"))'.dependencies]
+rfd = "0.15"
+
+# On Linux the folder picker asks the desktop portal, so no GTK is linked.
+[target.'cfg(target_os = "linux")'.dependencies]
+rfd = { version = "0.15", default-features = false, features = ["xdg-portal", "tokio"] }

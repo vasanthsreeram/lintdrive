@@ -1,5 +1,6 @@
 mod access;
 mod connections;
+mod device_files;
 mod landing;
 mod storage;
 mod tenants;
@@ -179,6 +180,13 @@ fn app(state: Arc<Portal>) -> Router {
         .route(
             "/api/uploads/{store}/{upload}/complete",
             post(complete_upload),
+        )
+        .route("/api/files/{store}", get(device_files::list))
+        .route(
+            "/api/files/{store}/{*path}",
+            get(device_files::get)
+                .put(device_files::put)
+                .delete(device_files::delete),
         )
         .route("/api/storage", get(list_storage))
         .route(
@@ -434,7 +442,7 @@ async fn write_object(
         Some(id) => {
             tenants::personal_storage(&store)?;
             tenant_storage(&portal)?
-                .put(id, &name, &headers, body)
+                .put(id, &name, &headers, body, false)
                 .await
         }
         None => portal.storage.put(&store, &name, &headers, body).await,
@@ -587,7 +595,7 @@ async fn write_personal_object(
     check_origin(&portal, &headers)?;
     let id = personal_account(&portal, &headers).await?;
     tenant_storage(&portal)?
-        .put(&id, &name, &headers, body)
+        .put(&id, &name, &headers, body, false)
         .await
 }
 

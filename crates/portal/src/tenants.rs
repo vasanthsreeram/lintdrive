@@ -21,7 +21,9 @@ use url::Url;
 use crate::{
     ApiError, ApiResult,
     connections::random_hex,
-    storage::{MAX_OBJECT_BYTES, expected_upload_size, valid_name},
+    storage::{
+        MAX_OBJECT_BYTES, PATH_PAGE_SIZE, PathEntry, PathPage, expected_upload_size, valid_path,
+    },
 };
 
 const PERSONAL_STORE: &str = "personal";
@@ -68,6 +70,9 @@ struct ObjectStore {
 pub struct UploadRequest {
     name: String,
     size_bytes: u64,
+    /// Replace a file already at this name. Only synced computers ask for it.
+    #[serde(default)]
+    pub replace: bool,
 }
 
 /// What a client needs to send a file straight to the bucket: one link per part,
@@ -148,7 +153,7 @@ fn object_not_found() -> ApiError {
 }
 
 fn checked_name(name: &str) -> ApiResult<()> {
-    if valid_name(name) {
+    if valid_path(name) {
         Ok(())
     } else {
         Err(ApiError::new(
@@ -394,6 +399,38 @@ impl Tenants {
         })
     }
 
+    /// Files under a folder prefix for a synced computer, a large page at a time.
+    pub async fn list_paths(&self, id: &str, prefix: &str, after: &str) -> ApiResult<PathPage> {
+        let mut objects = self
+            .db
+            .get()
+            .await
+            .map_err(|_| unavailable())?
+            .query(
+                "SELECT name, size_bytes FROM lintdrive_objects
+             WHERE account_id = $1 AND state = 'ready' AND starts_with(name, $2)
+               AND name COLLATE \"C\" > $3
+             ORDER BY name COLLATE \"C\" LIMIT $4",
+                &[&id, &prefix, &after, &(PATH_PAGE_SIZE as i64 + 1)],
+            )
+            .await
+            .map_err(|_| unavailable())?
+            .into_iter()
+            .map(|row| PathEntry {
+                name: row.get(0),
+                size_bytes: row.get::<_, i64>(1) as u64,
+            })
+            .collect::<Vec<_>>();
+        let next_after = (objects.len() > PATH_PAGE_SIZE).then(|| {
+            objects.truncate(PATH_PAGE_SIZE);
+            objects[PATH_PAGE_SIZE - 1].name.clone()
+        });
+        Ok(PathPage {
+            objects,
+            next_after,
+        })
+    }
+
     pub async fn get(&self, id: &str, name: &str) -> ApiResult<Response> {
         checked_name(name)?;
         let row = self
@@ -440,6 +477,7 @@ impl Tenants {
         name: &str,
         bytes: i64,
         part_bytes: Option<i64>,
+        replace: bool,
     ) -> ApiResult<PendingUpload> {
         let lifetime = if part_bytes.is_some() {
             DIRECT_UPLOAD_LIFETIME
@@ -469,6 +507,16 @@ impl Tenants {
         )
         .await
         .map_err(|_| unavailable())?;
+        if replace {
+            // The old copy stops counting at once; cleanup removes its bytes.
+            tx.execute(
+                "UPDATE lintdrive_objects SET state = 'deleting', expires_at = now()
+                 WHERE account_id = $1 AND name = $2 AND state = 'ready'",
+                &[&id, &name],
+            )
+            .await
+            .map_err(|_| unavailable())?;
+        }
         let row = tx
             .query_one(
                 "SELECT COALESCE(SUM(size_bytes), 0)::bigint, COUNT(*) FILTER (WHERE name = $2),
@@ -520,6 +568,7 @@ impl Tenants {
         name: &str,
         headers: &HeaderMap,
         body: Body,
+        replace: bool,
     ) -> ApiResult<StatusCode> {
         checked_name(name)?;
         let size = expected_upload_size(headers)?;
@@ -533,7 +582,7 @@ impl Tenants {
             .uploads
             .try_acquire()
             .map_err(|_| ApiError::new(StatusCode::TOO_MANY_REQUESTS, "uploads_busy"))?;
-        let mut pending = self.reserve(id, name, size as i64, None).await?;
+        let mut pending = self.reserve(id, name, size as i64, None, replace).await?;
         self.objects
             .put(&object_key(id, &pending.blob_id), size, body)
             .await?;
@@ -580,6 +629,7 @@ impl Tenants {
                 &request.name,
                 size as i64,
                 Some(direct.part_bytes as i64),
+                request.replace,
             )
             .await?;
         let key = object_key(id, &pending.blob_id);

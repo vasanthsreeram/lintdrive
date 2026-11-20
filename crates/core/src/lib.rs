@@ -63,6 +63,7 @@ pub enum JuiceFsError {
     Launch(io::Error),
     CommandFailed(&'static str, ExitStatus),
     UnexpectedVersion,
+    NfsMount,
 }
 
 impl fmt::Display for JuiceFsError {
@@ -79,6 +80,7 @@ impl fmt::Display for JuiceFsError {
             Self::Launch(error) => write!(formatter, "Could not start JuiceFS: {error}"),
             Self::CommandFailed(action, status) => write!(formatter, "JuiceFS {action} failed ({status})."),
             Self::UnexpectedVersion => formatter.write_str("JuiceFS returned an unexpected version response."),
+            Self::NfsMount => formatter.write_str("The drive server did not start or macOS refused the NFS mount."),
         }
     }
 }
@@ -127,6 +129,9 @@ impl JuiceFs {
     ) -> Result<Child, JuiceFsError> {
         validate_metadata_endpoint(metadata_endpoint)?;
         prepare_mount_point(mount_point)?;
+        if cfg!(target_os = "macos") {
+            return self.mount_over_nfs(metadata_endpoint, mount_point, cache);
+        }
         let mut command = self.command();
         command.arg("mount").args([
             "--backup-meta",
@@ -143,7 +148,79 @@ impl JuiceFs {
             .map_err(JuiceFsError::Launch)
     }
 
+    /// macOS has no FUSE without a kernel extension, so the volume is served
+    /// over NFSv3 on loopback by the bundled `lintdrive-juicefs nfs` and
+    /// mounted with the system's own NFS client. The returned child is the
+    /// server; it flushes pending writes when it gets SIGTERM.
+    fn mount_over_nfs(
+        &self,
+        metadata_endpoint: &str,
+        mount_point: &Path,
+        cache: MountCache,
+    ) -> Result<Child, JuiceFsError> {
+        let port = std::net::TcpListener::bind("127.0.0.1:0")
+            .and_then(|listener| listener.local_addr())
+            .map_err(JuiceFsError::Launch)?
+            .port();
+        let address = format!("127.0.0.1:{port}");
+        let mut server = self
+            .command()
+            .arg("nfs")
+            .args([
+                "--backup-meta",
+                "0",
+                "--no-usage-report",
+                "--no-syslog",
+                "--hide-internal",
+            ])
+            .args(cache.flags())
+            .arg(metadata_endpoint)
+            .arg(&address)
+            .spawn()
+            .map_err(JuiceFsError::Launch)?;
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+        let ready = loop {
+            if std::net::TcpStream::connect(&address).is_ok() {
+                break true;
+            }
+            if std::time::Instant::now() > deadline || server.try_wait().ok().flatten().is_some() {
+                break false;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(100));
+        };
+        let mounted = ready
+            && Command::new("/sbin/mount_nfs")
+                .arg("-o")
+                .arg(format!(
+                    "port={port},mountport={port},tcp,vers=3,nolocks,locallocks,actimeo=1"
+                ))
+                .arg("127.0.0.1:/")
+                .arg(mount_point)
+                .stdin(Stdio::null())
+                .status()
+                .map_err(JuiceFsError::Launch)?
+                .success();
+        if !mounted {
+            let _ = server.kill();
+            let _ = server.wait();
+            return Err(JuiceFsError::NfsMount);
+        }
+        Ok(server)
+    }
+
     pub fn unmount(&self, mount_point: &Path) -> Result<(), JuiceFsError> {
+        if cfg!(target_os = "macos") {
+            let status = Command::new("/sbin/umount")
+                .arg(mount_point)
+                .stdin(Stdio::null())
+                .status()
+                .map_err(JuiceFsError::Launch)?;
+            return if status.success() {
+                Ok(())
+            } else {
+                Err(JuiceFsError::CommandFailed("unmount", status))
+            };
+        }
         let status = self
             .command()
             .arg("umount")
@@ -157,6 +234,14 @@ impl JuiceFs {
     }
 
     pub fn is_mounted(&self, mount_point: &Path) -> bool {
+        if cfg!(target_os = "macos") {
+            // NFS mounts have no `.stats`; ask the system's mount table.
+            let Ok(output) = Command::new("/sbin/mount").stdin(Stdio::null()).output() else {
+                return false;
+            };
+            let needle = format!(" on {} (nfs", mount_point.display());
+            return String::from_utf8_lossy(&output.stdout).contains(&needle);
+        }
         let root = if windows_drive_letter(mount_point) {
             PathBuf::from(format!("{}\\", mount_point.display()))
         } else {

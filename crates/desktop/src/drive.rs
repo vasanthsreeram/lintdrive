@@ -152,6 +152,12 @@ impl DriveService {
             if let Err(error) = self.juicefs.unmount(&drive.mount_point) {
                 return error.to_string();
             }
+            // On macOS the child is the NFS server; stopping it flushes writes.
+            if cfg!(target_os = "macos") {
+                if let Err(error) = cancel_start(&mut drive.child) {
+                    return format!("Could not stop the drive server. {error}");
+                }
+            }
         } else if let Err(error) = cancel_start(&mut drive.child) {
             return format!("Could not stop JuiceFS. {error}");
         }
@@ -248,7 +254,7 @@ fn cancel_start(child: &mut Child) -> io::Result<()> {
 
 fn platform_mount_help() -> &'static str {
     if cfg!(target_os = "macos") {
-        "Check that macFUSE is installed and that the volume is reachable."
+        "Check that the volume is reachable."
     } else if cfg!(windows) {
         "Check that WinFsp is installed and that the volume is reachable."
     } else {
