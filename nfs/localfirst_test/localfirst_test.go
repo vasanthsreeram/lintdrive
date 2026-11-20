@@ -554,3 +554,23 @@ func TestExclusiveCreateAndErrors(t *testing.T) {
 		t.Fatalf("remove non-empty directory: %v", err)
 	}
 }
+
+// Files created while the background sync runs all arrive (the sync used to
+// wake on the record before the local copy existed and drop the upload).
+func TestCreatesWhileSyncRuns(t *testing.T) {
+	lower, state := setup(t)
+	l := open(t, lower, state, "Mac")
+	l.start()
+	defer l.close()
+	l.MkdirAll("/live", 0o755)
+	want := map[string]string{"/live/": ""}
+	for i := 0; i < 300; i++ {
+		name := "/live/f" + string(rune('a'+i%26)) + string(rune('a'+i/26))
+		write(t, l, name, []byte(name))
+		want[name] = name
+	}
+	if err := l.drain(20 * time.Second); err != nil {
+		t.Fatal(err)
+	}
+	sameTree(t, "shared", tree(t, lower, "/"), want)
+}

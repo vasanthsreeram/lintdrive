@@ -96,6 +96,8 @@ const (
 	lfListingTTL   = 30 * time.Second
 )
 
+var lfDebug = os.Getenv("LINTDRIVE_LF_DEBUG") != ""
+
 var lfLogf = func(format string, args ...interface{}) { fmt.Fprintf(os.Stderr, format+"\n", args...) }
 
 type lfListing struct {
@@ -129,8 +131,9 @@ type localFirst struct {
 	smu     sync.Mutex // journal fsyncs
 	synced  int64
 
-	lmu      sync.Mutex
-	listings map[string]*lfListing
+	lmu       sync.Mutex
+	listings  map[string]*lfListing
+	fetchFail time.Time // last time the shared volume did not answer a listing
 
 	copyMu sync.Mutex
 	wake   chan struct{}
@@ -426,15 +429,27 @@ func (l *localFirst) listing(d string) (map[string]os.FileInfo, error) {
 		l.lmu.Unlock()
 		return ents, nil
 	}
+	// While the shared volume is not answering, fail at once instead of
+	// waiting again for each uncached directory.
+	failing := time.Since(l.fetchFail) < 5*time.Second
 	l.lmu.Unlock()
+	if failing {
+		return nil, syscall.EIO
+	}
+	return l.fetchInto(d)
+}
+
+func (l *localFirst) fetchInto(d string) (map[string]os.FileInfo, error) {
 	ents, err := l.fetch(d)
+	l.lmu.Lock()
+	defer l.lmu.Unlock()
 	if err != nil {
+		l.fetchFail = time.Now()
 		return nil, err
 	}
+	l.fetchFail = time.Time{}
 	now := time.Now()
-	l.lmu.Lock()
 	l.listings[d] = &lfListing{ents: ents, fetched: now, used: now}
-	l.lmu.Unlock()
 	return ents, nil
 }
 
@@ -499,10 +514,14 @@ func (l *localFirst) refresh() {
 		start := time.Now()
 		ents, err := l.fetch(d)
 		if err != nil {
+			l.lmu.Lock()
+			l.fetchFail = time.Now()
+			l.lmu.Unlock()
 			l.setOnline(false, err)
 			return
 		}
 		l.lmu.Lock()
+		l.fetchFail = time.Time{}
 		if c, ok := l.listings[d]; ok {
 			c.ents, c.fetched = ents, start
 		}
@@ -524,6 +543,9 @@ func (l *localFirst) evictStale(d string, ents map[string]os.FileInfo, fetched t
 		cur := lfSigOf(ents[path.Base(k)])
 		if lfSame(cur, sig) {
 			continue
+		}
+		if lfDebug {
+			lfLogf("local-first debug: evict %s: known %+v, listing %+v", k, sig, cur)
 		}
 		// Another device changed or deleted it: show the shared volume's version.
 		if err := os.Remove(l.up(k)); err != nil && !os.IsNotExist(err) {
@@ -785,9 +807,11 @@ func (l *localFirst) OpenFile(name string, flag int, perm os.FileMode) (billy.Fi
 	}
 	cur, err := l.Lstat(p)
 	exists := err == nil
-	if err != nil && !errors.Is(err, os.ErrNotExist) {
+	if err != nil && !errors.Is(err, os.ErrNotExist) && (flag&os.O_CREATE == 0 || !errors.Is(err, syscall.EIO)) {
 		return nil, err
 	}
+	// Offline and not in a cached listing: created as new. If the shared
+	// volume has the name after all, the upload keeps both versions.
 	if exists && flag&os.O_CREATE != 0 && flag&os.O_EXCL != 0 {
 		return nil, os.ErrExist
 	}
@@ -819,15 +843,18 @@ func (l *localFirst) OpenFile(name string, flag int, perm os.FileMode) (billy.Fi
 	default:
 		return nil, os.ErrNotExist
 	}
-	if err := l.touch(p); err != nil {
-		return nil, err
-	}
 	mode := perm.Perm()
 	if mode == 0 {
 		mode = 0o644
 	}
+	// Make the local copy before recording it, so the upload that the
+	// record wakes finds it.
 	f, err := os.OpenFile(l.up(p), flag&^os.O_EXCL, mode)
 	if err != nil {
+		return nil, err
+	}
+	if err := l.touch(p); err != nil {
+		f.Close()
 		return nil, err
 	}
 	return &lfFile{File: f, name: p, l: l, write: true}, nil
@@ -892,6 +919,10 @@ func (l *localFirst) Remove(name string) error {
 	p := clean(name)
 	fi, err := l.Lstat(p)
 	if err != nil {
+		if lfDebug {
+			_, up := l.upperLstat(p)
+			lfLogf("local-first debug: remove %s: %v (upper %v, hidden %v)", p, err, up, l.hidden(p))
+		}
 		return err
 	}
 	if fi.IsDir() {
@@ -906,14 +937,18 @@ func (l *localFirst) Remove(name string) error {
 	l.mu.Lock()
 	inLower := false
 	var base *lfSig
-	if !l.lowerHidden(p) {
-		if lf, err := l.lowerLstat(p); err == nil {
-			inLower, base = true, lfSigOf(lf)
-		}
-	}
 	if k, ok := l.known[p]; ok {
-		base = k
-		inLower = inLower || k != nil
+		base, inLower = k, k != nil
+	} else if !l.lowerHidden(p) {
+		lf, err := l.lowerLstat(p)
+		if err == nil {
+			inLower, base = true, lfSigOf(lf)
+		} else if !errors.Is(err, os.ErrNotExist) {
+			// Not known while offline. Record the delete with no known
+			// version: if the shared volume has the file, the sync keeps it
+			// rather than delete a version this computer never saw.
+			inLower = true
+		}
 	}
 	if err := os.Remove(l.up(p)); err != nil && !os.IsNotExist(err) {
 		l.mu.Unlock()
@@ -1152,7 +1187,7 @@ func (l *localFirst) Chtimes(name string, atime, mtime time.Time) error {
 
 func (l *localFirst) start() {
 	go l.syncLoop()
-	go func() {
+	every := func(fn func()) {
 		t := time.NewTicker(time.Second)
 		defer t.Stop()
 		for {
@@ -1160,11 +1195,12 @@ func (l *localFirst) start() {
 			case <-l.stop:
 				return
 			case <-t.C:
-				l.refresh()
-				l.writeStatus()
+				fn()
 			}
 		}
-	}()
+	}
+	go every(l.refresh) // can wait for the shared volume
+	go every(l.writeStatus)
 }
 
 // close stops the background sync after its current step.
@@ -1253,7 +1289,11 @@ func (l *localFirst) syncLoop() {
 			}
 			continue
 		}
-		if err := l.applyBatch(batch); err != nil {
+		err := l.applyBatch(batch)
+		if lfDebug {
+			lfLogf("local-first debug: batch %d..%d (%d records): %v", batch[0].Seq, batch[len(batch)-1].Seq, len(batch), err)
+		}
+		if err != nil {
 			l.setOnline(false, err)
 			select {
 			case <-l.stop:
@@ -1428,7 +1468,11 @@ func (l *localFirst) applyBatch(batch []lfRec) error {
 		go func(r lfRec) {
 			defer wg.Done()
 			defer func() { <-sem }()
-			if err := l.upload(r.Path); err != nil {
+			err := l.upload(r.Path)
+			if lfDebug {
+				lfLogf("local-first debug: put %d %s: %v", r.Seq, r.Path, err)
+			}
+			if err != nil {
 				if lfTransient(err) {
 					errs <- err
 					return
@@ -1451,6 +1495,11 @@ func (l *localFirst) applyMkdir(r lfRec) error {
 		return err
 	}
 	l.noteLower(r.Path, fi)
+	// Cache its listing now, while online, so later lookups and deletes in
+	// it need no round trip (and work offline).
+	if _, err := l.fetchInto(r.Path); err != nil {
+		return err
+	}
 	l.mu.Lock()
 	// The shared directory now exists; merge what other devices add to it.
 	delete(l.opaque, r.Path)
@@ -1483,6 +1532,11 @@ func (l *localFirst) applyRm(r lfRec) error {
 		}
 	}
 	if keep {
+		if lfDebug {
+			l.mu.Lock()
+			lfLogf("local-first debug: rm %s: base %+v, now %+v, sent %+v", r.Path, r.Base, lfSigOf(cur), l.sent[r.Path])
+			l.mu.Unlock()
+		}
 		lfLogf("local-first: kept %s: changed on another device after it was deleted here", r.Path)
 		l.addConflict()
 	}
@@ -1552,6 +1606,13 @@ func (l *localFirst) applyMv(r lfRec) error {
 		fi, _ := lfLstat(l.lower, target)
 		l.noteLower(r.Path, nil)
 		l.noteLower(target, fi)
+		l.mu.Lock()
+		if s, ok := l.sent[r.Path]; ok {
+			// What this process uploaded under the old name is now there.
+			delete(l.sent, r.Path)
+			l.sent[target] = s
+		}
+		l.mu.Unlock()
 		if target != r.To {
 			l.keepBoth(r.To, target, fi, dst)
 		} else if fi != nil && !fi.IsDir() {
