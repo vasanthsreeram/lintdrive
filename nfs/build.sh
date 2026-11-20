@@ -23,6 +23,34 @@ grep -q 'cmdNFS(),' cmd/main.go || sed -i.orig 's/^\([[:space:]]*\)cmdWebDav(),$
 rm -f cmd/main.go.orig
 grep -q 'cmdNFS(),' cmd/main.go || { echo "could not register cmdNFS in cmd/main.go" >&2; exit 1; }
 go get "github.com/willscott/go-nfs@$go_nfs_version"
+# go-nfs answers every WRITE as FILE_SYNC and ignores COMMIT. The adapter
+# buffers writes, so patch a copy: a filesystem that buffers answers UNSTABLE,
+# and COMMIT flushes the file, which makes fsync() and close() wait until the
+# data is stored.
+gonfs="$work/go-nfs"
+rm -rf "$gonfs"
+cp -R "$(go env GOMODCACHE)/github.com/willscott/go-nfs@$go_nfs_version" "$gonfs"
+chmod -R u+w "$gonfs"
+perl -0pi -e 's/xdr\.Write\(writer, fileSync\)/xdr.Write(writer, writeStabilityFor(fs))/ or die "write anchor"' "$gonfs/nfs_onwrite.go"
+cat >>"$gonfs/nfs_onwrite.go" <<'GO'
+
+// writeStabilityFor (added by LintDrive's nfs/build.sh): a filesystem that
+// buffers writes answers UNSTABLE, so the client sends COMMIT before it
+// treats the data as stored.
+func writeStabilityFor(fs billy.Filesystem) writeStability {
+	if b, ok := fs.(interface{ BuffersWrites() bool }); ok && b.BuffersWrites() {
+		return unstable
+	}
+	return fileSync
+}
+GO
+perl -0pi -e 's/(\tif !billy\.CapabilityCheck\(fs, billy\.WriteCapability\) \{\n\t\treturn &NFSStatusError\{NFSStatusServerFault, os\.ErrPermission\}\n\t\}\n)/$1\tif c, ok := fs.(interface{ Commit(string) error }); ok {\n\t\tif err := c.Commit(fs.Join(path...)); err != nil {\n\t\t\treturn &NFSStatusError{NFSStatusIO, err}\n\t\t}\n\t}\n/ or die "commit anchor"' "$gonfs/nfs_oncommit.go"
+# A CREATE carries size 0; truncating a new, empty file costs a metadata
+# transaction and changes nothing.
+perl -0pi -e 's/\tif s\.SetSize != nil \{\n/\tif s.SetSize != nil && (curr.Filesize != *s.SetSize || curr.Mode()&os.ModeSymlink != 0) {\n/ or die "setsize anchor"' "$gonfs/file.go"
+# Create the file with the requested mode instead of 0666 and a CHMOD after.
+perl -0pi -e 's/file, err := fs\.Create\(newFilePath\)/createMode := os.FileMode(0o666)\n\tif attrs.SetMode != nil {\n\t\tcreateMode = os.FileMode(*attrs.SetMode) & os.ModePerm\n\t}\n\tfile, err := fs.OpenFile(newFilePath, os.O_RDWR|os.O_CREATE|os.O_TRUNC, createMode)/ or die "create anchor"' "$gonfs/nfs_oncreate.go"
+go mod edit -replace "github.com/willscott/go-nfs=$gonfs"
 go mod tidy
 go build -trimpath -ldflags "-s -w" -o "$out" .
 echo "built $out"
