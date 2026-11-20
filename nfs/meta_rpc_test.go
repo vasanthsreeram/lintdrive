@@ -249,3 +249,24 @@ func TestRPCConcurrentCreates(t *testing.T) {
 		t.Fatalf("readdir: %s %d", st, len(entries))
 	}
 }
+
+// A listing B fetched a moment ago must not hide a file A creates after it:
+// a stale "missing" answer can stick in macOS's cache of missing names.
+func TestRPCListingDoesNotHideNewNames(t *testing.T) {
+	_, a, b := rpcPair(t)
+	ctx := Background()
+	var ino, got Ino
+	attr := &Attr{}
+	if st := b.Lookup(ctx, RootInode, "other", &got, attr, false); st != syscall.ENOENT {
+		t.Fatalf("lookup: %s", st) // fetches and keeps the root's listing
+	}
+	if st := a.Create(ctx, RootInode, "new", 0644, 022, 0, &ino, attr); st != 0 {
+		t.Fatalf("create: %s", st)
+	}
+	if st := b.Lookup(ctx, RootInode, "new", &got, attr, false); st != 0 || got != ino {
+		t.Fatalf("b lookup right after a's create: %s", st)
+	}
+	if st := b.Lookup(ctx, RootInode, "._new", &got, attr, false); st != syscall.ENOENT {
+		t.Fatalf("b lookup of ._new: %s", st)
+	}
+}

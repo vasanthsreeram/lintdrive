@@ -26,6 +26,7 @@ import (
 	"net/rpc"
 	"os"
 	"sort"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"syscall"
@@ -1283,17 +1284,20 @@ func (s *RPCServer) refreshSession(sid uint64, info []byte) error {
 
 // ---------------------------------------------------------------- client cache
 
-// The client caches what its own changes told it (a created file's entry,
-// a renamed or removed name, a directory's attributes after a change) and
-// directory attributes, for as long as the entry and attribute caches above
-// it (1 s). A lookup that is not cached fetches the whole directory with
-// attributes in the same request (up to rpcListMax entries), so the next
-// lookups in that directory, including of missing names, need no request;
-// that listing is kept for a quarter of a second, so a file another device
-// creates or changes shows up quickly.
+// The client caches what its own changes told it (a created or renamed
+// file's entry and attributes) for as long as the entry and attribute caches
+// above it (1 s). A lookup that is not cached fetches the whole directory
+// with attributes in the same request (up to rpcListMax entries); for a
+// quarter of a second that listing answers lookups of names it holds,
+// lookups of missing AppleDouble names and directory listings, so another
+// device's changes still show up quickly. Directory attributes fetched on
+// their own are kept as long. A missing name is remembered for 50 ms.
 const (
 	rpcCacheTTL = time.Second
 	rpcListTTL  = 250 * time.Millisecond
+	// a name found missing is remembered only long enough to answer the
+	// repeated lookups of one operation
+	rpcMissingTTL = 50 * time.Millisecond
 )
 
 type rpcEntryKey struct {
@@ -1315,10 +1319,10 @@ type rpcCache struct {
 	sync.Mutex
 	entries map[rpcEntryKey]rpcEntry
 	attrs   map[Ino]rpcAttr
-	// Complete name lists of directories, from lookups that missed: a name
-	// not listed is missing (macOS looks up several missing names, such as
-	// "._name", for each file it creates or renames). Kept for
-	// rpcListTTL and updated by this client's own changes.
+	// Complete name lists of directories, from lookups that missed (macOS
+	// looks up several names, such as "._name", for each file it creates,
+	// renames or removes). Kept for rpcListTTL and updated by this client's
+	// own changes.
 	dirs map[Ino]*rpcDir
 	// changes counts this client's finished changes to directory entries; a
 	// listing fetched while one finished may miss it and is not kept.
@@ -1500,8 +1504,15 @@ func (c *rpcCache) lookup(parent Ino, name string, wantAttr bool) (Ino, Attr, sy
 	defer c.Unlock()
 	e, ok := c.entries[rpcEntryKey{parent, name}]
 	if !ok || now.After(e.exp) {
-		if d, ok := c.dirs[parent]; ok && now.Before(d.exp) && !d.names[name] {
-			return 0, Attr{}, syscall.ENOENT, true
+		// A listing answers only for AppleDouble names ("._name"), which
+		// only macOS itself looks up, around each create, rename and delete.
+		// Another name may have been created since the listing was taken,
+		// and a stale "missing" answer can stick in macOS's own cache of
+		// missing names, so those go to the server.
+		if strings.HasPrefix(name, "._") {
+			if d, ok := c.dirs[parent]; ok && now.Before(d.exp) && !d.names[name] {
+				return 0, Attr{}, syscall.ENOENT, true
+			}
 		}
 		return 0, Attr{}, 0, false
 	}
@@ -1530,7 +1541,7 @@ func (c *rpcCache) putEntry(parent Ino, name string, ino Ino, attr *Attr) {
 func (c *rpcCache) putMissing(parent Ino, name string) {
 	now := time.Now()
 	c.Lock()
-	c.entries[rpcEntryKey{parent, name}] = rpcEntry{0, now.Add(rpcListTTL)}
+	c.entries[rpcEntryKey{parent, name}] = rpcEntry{0, now.Add(rpcMissingTTL)}
 	c.prune(now)
 	c.Unlock()
 }

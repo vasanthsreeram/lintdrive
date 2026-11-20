@@ -92,9 +92,12 @@ lintdrive-juicefs nfs ldrpc://127.0.0.1:17460 127.0.0.1:19003 --no-bgjob ...
 - The client keeps JuiceFS's client-side logic (caches, open files,
   directory statistics). It also keeps what its own changes returned, and a
   lookup it cannot answer fetches the whole directory with attributes in the
-  same request (up to 4096 entries), kept for 250 ms. macOS looks up several
-  missing names (such as `._name`) around each create, rename and delete;
-  those, and the next directory listing, are answered on the Mac.
+  same request (up to 4096 entries), kept for 250 ms. macOS looks up missing
+  AppleDouble names (`._name`) around each create, rename and delete; those,
+  names in the listing and the next directory listing are answered on the
+  Mac. Other missing names always go to the server: a stale "missing" answer
+  can stay in macOS's own cache of missing names until the directory changes
+  again.
 - The server keeps no client state: each request carries the client's
   session and, for removals, the files it has open, so a file removed while
   open keeps its data until it is closed. Restarting the server only fails
