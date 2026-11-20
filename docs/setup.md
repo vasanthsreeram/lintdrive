@@ -113,3 +113,38 @@ Browsers need permission to send parts to the bucket. Add one CORS rule to it th
 The CLI needs no bucket rule. A portal or store without direct uploads answers `404` and the CLI sends the file in one request instead.
 
 The registered Keyholder runtime provides both AWS environment variables directly to the app. Personal accounts use the website and `lintdrive-connect` portal session. JuiceFS desktop mounts use their existing operator-managed storage and authorization.
+
+#### Folders and the file browser
+
+A personal file's name is its path in the drive, with `/` between folders. Uploading `Photos/2026/IMG 0001.jpg` puts the file in folder `2026` inside folder `Photos`, so a device that syncs a local folder sends each file under its relative path and the drive shows the same tree. Encode the path as one URL segment (`Photos%2F2026%2FIMG%200001.jpg`) in `/manage/api/objects/{name}` and `/api/storage/personal/{name}`, or send it as `name` when starting a direct upload. Each name may hold up to 255 bytes and any character a desktop can create except `/ \ : * ? " < > |` and control characters. It cannot be `.` or `..`, start or end with a space, end with a period, or be a reserved Windows device name. A path holds up to 32 names and 1024 bytes.
+
+The browser uses these routes, all scoped to the signed-in personal account. Changes require a same-origin request.
+
+| Route | Purpose |
+| --- | --- |
+| `GET /manage/api/drive?folder=a/b&after=` | The folders and files directly inside a folder, with sizes and modification times. Files arrive in pages of 500. |
+| `GET /manage/api/drive/search?q=` | Up to 100 files whose name contains the text, ignoring case. |
+| `GET /manage/api/drive/recent` | The 50 files added most recently. |
+| `POST /manage/api/drive/folders` `{"path"}` | Creates an empty folder. |
+| `POST /manage/api/drive/move` `{"from","to","folder"}` | Renames or moves a file, or a folder with everything inside it. Nothing moves if a destination name is taken. |
+| `POST /manage/api/drive/delete` `{"path","folder"}` | Deletes a file, or a folder with every file inside it. |
+
+A folder exists while a file lives under it. The portal also records folders that someone created or emptied, so they stay visible.
+
+#### Check the file browser locally
+
+The drive check runs the portal against a throwaway Postgres on a Unix socket and an S3-compatible store on loopback, without the hosted database or bucket. With Docker:
+
+```sh
+mkdir -p /tmp/ld-pg && chmod 777 /tmp/ld-pg
+docker run -d --name ld-pg -e POSTGRES_HOST_AUTH_METHOD=trust -e POSTGRES_USER=lintdrive \
+  -e POSTGRES_DB=lintdrive_drive_check -v /tmp/ld-pg:/var/run/postgresql --network none postgres:15-alpine
+# s3.json names one identity with a locally generated access key and secret.
+docker run -d --name ld-s3 -p 127.0.0.1:8333:8333 -v "$PWD/s3.json:/etc/s3.json:ro" \
+  chrislusf/seaweedfs server -dir=/data -s3 -s3.port=8333 -s3.config=/etc/s3.json
+export LINTDRIVE_DRIVE_CHECK_PG_SOCKET=/tmp/ld-pg LINTDRIVE_DRIVE_CHECK_S3=http://127.0.0.1:8333
+export LINTDRIVE_DRIVE_CHECK_S3_KEY=... LINTDRIVE_DRIVE_CHECK_S3_SECRET=...   # the local identity
+cargo test -p lintdrive-portal drive:: -- --include-ignored --skip preview_server
+```
+
+To use the drive in a browser, set `LINTDRIVE_DRIVE_PREVIEW_COOKIES` to a file path and run `cargo test -p lintdrive-portal preview_server -- --ignored --nocapture`. It serves `http://127.0.0.1:8787` (or `LINTDRIVE_PORTAL_BIND`) and writes session cookies for an empty account and a second account to that file. Set `LINTDRIVE_DRIVE_CHECK_SINGLE_UPLOAD_BYTES` below a file's size to send it as a direct upload in 5 MiB parts.
