@@ -44,18 +44,42 @@ zig build test                     # the three screens and name handling, render
 
 ## Measured on Linux x86-64, 20 Nov 2026
 
-These figures are for the first port, a copy of the Rust app's mount screen,
-on one machine with no GPU. Both apps drew through Mesa's software renderer
-on a virtual display. Sizes are stripped release binaries.
+These figures are for the first port, a copy of the Rust app's mount screen
+in the same 550 by 450 window, on one machine with no GPU. Both apps drew
+through Mesa's software renderer on Xvfb. Launch times run from fork to the
+first frame with drawn pixels, timed by an X client listening for the
+window's map and DAMAGE events. Each is the median of 15 launches,
+interleaved in random order. Sizes are stripped release binaries.
 
-| | Rust + egui | Zig + nanoui (ReleaseFast) |
-| --- | ---: | ---: |
-| Binary | 11.0 MB | 2.1 MB (1.9 MB ReleaseSafe, 1.2 MB ReleaseSmall) |
-| Launch to window, median of 7 | 61 ms | 779 ms |
-| Memory when idle (PSS) | 60 MB | 136 MB |
-| CPU over 30 s idle | 10 ms | 0 ms |
-| CPU over 30 s mounted | 0 ms | 0 ms |
-| Click to mounted, warm | 256 to 454 ms | 382 to 438 ms |
+| | Rust + egui | Zig + nanoui | Zig + nanoui, GL off |
+| --- | ---: | ---: | ---: |
+| First frame, headless server | 73 ms | 681 ms | |
+| First frame, session bus answering | 70 ms | 172 ms | 112 ms |
+| First frame, cold shader cache | 113 ms | 807 ms | 113 ms |
+| Memory when idle (PSS) | 61 MB | 141 MB | 69 MB |
+| CPU over 30 s idle | 0 ms | 0 ms | |
+| Binary | 11.0 MB | 2.1 MB | 2.1 MB |
 
-The redesigned app is 3.5 MB stripped, of which 0.5 MB is the Geist fonts. It
-has not been benchmarked against an equivalent Rust app, because there is none.
+- **Headless server.** GTK waits about half a second for desktop services on
+  a session bus that has none of them running. `DBUS_SESSION_BUS_ADDRESS=disabled:`
+  stands in for a desktop where they answer. egui does not use GTK.
+- **Two GL stacks.** GTK starts EGL and then GLX, loads about 45 shaders for
+  its own renderer, and nanoui then sets up its own GL. The window stays blank
+  for about 50 ms after it maps. egui draws within 4 ms of mapping.
+- **Cold shader cache.** `MESA_SHADER_CACHE_DISABLE=true` stands for a first
+  launch or a driver update.
+- **GL off** is `GSK_RENDERER=cairo NANOUI_RENDERER=cpu`. The window was
+  pixel-identical to the default. Memory falls because the extra 76 MB of
+  heap belongs to the GL renderers. Scrolling long lists was not tested.
+- An earlier version of this table reported 779 ms. That harness polled
+  `xwininfo`, which costs 28 ms a poll, and stopped at the window mapping
+  rather than the first drawn frame.
+
+On a Mac mini, where nanoui does not go through GTK, the Zig build started in
+113.5 ms against 122.5 ms and used 61.9 MiB against 75.8 MiB
+([wrapper benchmark](../../docs/wrapper-cache-benchmark.md#native-desktop-on-the-mac-mini)).
+
+The redesigned app is 3.5 MB stripped, of which 0.5 MB is the Geist fonts.
+With the session bus answering it drew its first frame in 174 ms and used
+154 MB, against 151 ms and 137 MB for nanoui's own counter example. There is
+no equivalent Rust app to compare it with.
