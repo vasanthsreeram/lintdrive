@@ -99,6 +99,7 @@ const (
 	// unreachable. Far clients need several round trips per listing
 	// (about 1.5 s at 200 ms), so it is generous.
 	lfFetchTimeout = 10 * time.Second
+	lfQuiet        = 300 * time.Millisecond
 )
 
 var lfDebug = os.Getenv("LINTDRIVE_LF_DEBUG") != ""
@@ -127,6 +128,7 @@ type localFirst struct {
 	knownAt map[string]time.Time
 	dirty   map[string]bool // changed here since last uploaded
 	gen     map[string]uint64
+	touched map[string]time.Time // last change here, in memory only
 	sent    map[uint64]*lfSig // what this process uploaded, by shared inode; a rename keeps both
 	white   map[string]bool // deleted here; may still exist on the shared volume
 	opaque  map[string]bool // made here; the shared volume's content below is not merged
@@ -165,7 +167,7 @@ func newLocalFirst(lower lfLower, dir, device string) (*localFirst, error) {
 	l := &localFirst{
 		lower: lower, dir: dir, upper: filepath.Join(dir, "upper"), device: device,
 		known: map[string]*lfSig{}, knownAt: map[string]time.Time{}, dirty: map[string]bool{},
-		gen: map[string]uint64{}, sent: map[uint64]*lfSig{}, white: map[string]bool{}, opaque: map[string]bool{},
+		gen: map[string]uint64{}, touched: map[string]time.Time{}, sent: map[uint64]*lfSig{}, white: map[string]bool{}, opaque: map[string]bool{},
 		listings: map[string]*lfListing{}, pinned: map[string]lfPinned{}, wake: make(chan struct{}, 1),
 		stop: make(chan struct{}), done: make(chan struct{}), online: true,
 	}
@@ -982,6 +984,7 @@ func (l *localFirst) copyUp(p string) error {
 func (l *localFirst) touch(p string) error {
 	l.mu.Lock()
 	l.gen[p]++
+	l.touched[p] = time.Now()
 	if l.dirty[p] {
 		l.mu.Unlock()
 		return nil
@@ -1980,7 +1983,19 @@ func lfSameContent(a string, b io.Reader) bool {
 // upload sends this computer's copy of p to the shared volume if it changed
 // here, keeping both versions if another device changed it first.
 func (l *localFirst) upload(p string) error {
+	// Wait until the file has been quiet for a moment, so a file still
+	// being written is sent once, whole, rather than in pieces.
+	for deadline := time.Now().Add(10 * time.Second); time.Now().Before(deadline); {
+		l.mu.Lock()
+		quiet := time.Since(l.touched[p])
+		l.mu.Unlock()
+		if quiet >= lfQuiet {
+			break
+		}
+		time.Sleep(lfQuiet - quiet)
+	}
 	l.mu.Lock()
+	delete(l.touched, p)
 	if !l.dirty[p] {
 		l.mu.Unlock()
 		return nil
