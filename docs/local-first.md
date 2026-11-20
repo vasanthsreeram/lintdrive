@@ -32,9 +32,13 @@ go-nfs serves instead of `jfsBilly`. It is an overlay, like Linux overlayfs:
   changed here, plus directories made here. Reads, stats and writes of these
   files are local system calls.
 - **Lower**: the shared volume through `jfsBilly`. Its directory listings are
-  cached and re-read every second while in use, so lookups and stats of
-  shared files do not wait for Postgres either, and another device's changes
-  show within about 1 to 2 s, as with the 1 s caches of the default mode.
+  cached, so lookups and stats of shared files do not wait for Postgres
+  either. Listings used in the last 5 s are re-read every second, others
+  every 5 s, at most 4 at a time; a listing not re-read for 10 s is read
+  again when used. Another device's changes show within about 1 to 2 s in a
+  directory in use, as with the 1 s caches of the default mode. Fetching a
+  listing also reads its subdirectories' listings ahead, so a first walk of a
+  shared tree costs about one round trip per level instead of per directory.
 - **Merged view**: upper wins; a name deleted here is hidden by a whiteout
   until the delete reaches the shared volume; a directory made here hides
   whatever the shared volume has under that name until its creation is
@@ -111,13 +115,16 @@ uploaded. Once the queue is empty the journal is truncated.
 
 The background sync applies records in journal order. Runs of `put` and
 `mkdir` on distinct paths go together: directories first, then up to 16
-uploads at once. A `put` is skipped when a later `rm` or `mv` of the same path
+uploads at once. An upload waits until its file has had no changes for 300 ms
+(10 s at most), so a file still being written is sent once. A `put` is skipped when a later `rm` or `mv` of the same path
 is queued, because the upper copy then belongs to the later name or to a new
 file of the same name, whose own record uploads it. After a rename the sync
 walks the new name and uploads anything recorded under the old name that
 never got there. Re-applying a record after a crash is harmless: mkdir and
 delete ignore "already done", and an upload whose content is already there is
-recognised by comparing the bytes.
+recognised by comparing the bytes. Versions this process uploaded are
+remembered by inode (which a rename keeps), so a later upload or rename over
+one of them is not taken for another device's change.
 
 ## Conflicts
 
@@ -142,8 +149,9 @@ counted in `status.json`.
 
 If the shared volume does not answer, uploads stop and retry with backoff (up
 to 5 s); writes, renames and deletes of local copies, and lookups served from
-cached listings, carry on. A listing that is not cached waits up to 3 s and
-then fails. Reading a shared file that was never copied here needs the shared
+cached listings, carry on. A listing that is not cached waits up to 10 s
+(far clients need several round trips per listing) and then fails; for the
+next 5 s uncached listings fail at once. Reading a shared file that was never copied here needs the shared
 volume. On reconnect the queue uploads in order.
 
 ## Status for the desktop app
