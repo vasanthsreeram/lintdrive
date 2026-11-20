@@ -608,3 +608,29 @@ func TestDirectoryTimeFollowsSharedChanges(t *testing.T) {
 	}
 	t.Fatal("directory time did not change")
 }
+
+// Repeated editor saves while the sync runs are never taken for another
+// device's change (seen once in 20 saves on the Mac).
+func TestEditorSavesWhileSyncRuns(t *testing.T) {
+	lower, state := setup(t)
+	l := open(t, lower, state, "Mac")
+	write(t, l, "/conf.py", []byte("v0"))
+	l.start()
+	defer l.close()
+	var body []byte
+	for i := 0; i < 60; i++ {
+		body = []byte(strings.Repeat("x", i) + "edit")
+		write(t, l, "/conf.py.swp", body)
+		if err := l.Rename("/conf.py.swp", "/conf.py"); err != nil {
+			t.Fatal(err)
+		}
+		time.Sleep(time.Duration(i%4) * time.Millisecond)
+	}
+	if err := l.drain(20 * time.Second); err != nil {
+		t.Fatal(err)
+	}
+	sameTree(t, "shared", tree(t, lower, "/"), map[string]string{"/conf.py": string(body)})
+	if c := l.status().Conflicts; c != 0 {
+		t.Fatalf("%d false conflicts", c)
+	}
+}

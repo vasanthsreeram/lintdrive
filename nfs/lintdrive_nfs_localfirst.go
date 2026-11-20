@@ -122,7 +122,7 @@ type localFirst struct {
 	knownAt map[string]time.Time
 	dirty   map[string]bool // changed here since last uploaded
 	gen     map[string]uint64
-	sent    map[string]*lfSig // what this process last uploaded to each path
+	sent    map[uint64]*lfSig // what this process uploaded, by shared inode; a rename keeps both
 	white   map[string]bool // deleted here; may still exist on the shared volume
 	opaque  map[string]bool // made here; the shared volume's content below is not merged
 	queue   []lfRec
@@ -160,7 +160,7 @@ func newLocalFirst(lower lfLower, dir, device string) (*localFirst, error) {
 	l := &localFirst{
 		lower: lower, dir: dir, upper: filepath.Join(dir, "upper"), device: device,
 		known: map[string]*lfSig{}, knownAt: map[string]time.Time{}, dirty: map[string]bool{},
-		gen: map[string]uint64{}, sent: map[string]*lfSig{}, white: map[string]bool{}, opaque: map[string]bool{},
+		gen: map[string]uint64{}, sent: map[uint64]*lfSig{}, white: map[string]bool{}, opaque: map[string]bool{},
 		listings: map[string]*lfListing{}, pinned: map[string]lfPinned{}, wake: make(chan struct{}, 1),
 		stop: make(chan struct{}), done: make(chan struct{}), online: true,
 	}
@@ -1731,7 +1731,7 @@ func (l *localFirst) applyRm(r lfRec) error {
 	if keep {
 		if lfDebug {
 			l.mu.Lock()
-			lfLogf("local-first debug: rm %s: base %+v, now %+v, sent %+v", r.Path, r.Base, lfSigOf(cur), l.sent[r.Path])
+			lfLogf("local-first debug: rm %s: base %+v, now %+v, sent %+v", r.Path, r.Base, lfSigOf(cur), l.sent[lfSigOf(cur).Ino])
 			l.mu.Unlock()
 		}
 		lfLogf("local-first: kept %s: changed on another device after it was deleted here", r.Path)
@@ -1767,8 +1767,9 @@ func (l *localFirst) pendingLater(seq uint64, p string) bool {
 func (l *localFirst) sentIs(p string, fi os.FileInfo) bool {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	s, ok := l.sent[p]
-	return ok && lfSame(s, lfSigOf(fi))
+	sig := lfSigOf(fi)
+	s, ok := l.sent[sig.Ino]
+	return ok && lfSame(s, sig)
 }
 
 func (l *localFirst) addConflict() {
@@ -1803,13 +1804,6 @@ func (l *localFirst) applyMv(r lfRec) error {
 		fi, _ := lfLstat(l.lower, target)
 		l.noteLower(r.Path, nil)
 		l.noteLower(target, fi)
-		l.mu.Lock()
-		if s, ok := l.sent[r.Path]; ok {
-			// What this process uploaded under the old name is now there.
-			delete(l.sent, r.Path)
-			l.sent[target] = s
-		}
-		l.mu.Unlock()
 		if target != r.To {
 			l.keepBoth(r.To, target, fi, dst)
 		} else if fi != nil && !fi.IsDir() {
@@ -1946,7 +1940,7 @@ func (l *localFirst) upload(p string) error {
 		return err
 	}
 	target := p
-	if hasBase && !lfSame(lfSigOf(cur), base) {
+	if hasBase && !lfSame(lfSigOf(cur), base) && (cur == nil || !l.sentIs(p, cur)) {
 		same := false
 		if cur != nil && cur.Mode().IsRegular() && fi.Mode().IsRegular() && cur.Size() == fi.Size() {
 			if rf, err := l.lower.Open(p); err == nil {
@@ -2015,7 +2009,11 @@ func (l *localFirst) upload(p string) error {
 	}
 	l.noteLower(target, sent)
 	l.mu.Lock()
-	l.sent[target] = lfSigOf(sent)
+	if len(l.sent) > 1<<16 {
+		l.sent = map[uint64]*lfSig{}
+	}
+	sig := lfSigOf(sent)
+	l.sent[sig.Ino] = sig
 	l.mu.Unlock()
 	if target != p {
 		l.keepBoth(p, target, sent, cur)
