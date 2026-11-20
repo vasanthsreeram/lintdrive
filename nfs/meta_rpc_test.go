@@ -263,6 +263,10 @@ func TestRPCListingDoesNotHideNewNames(t *testing.T) {
 	if st := a.Create(ctx, RootInode, "new", 0644, 022, 0, &ino, attr); st != 0 {
 		t.Fatalf("create: %s", st)
 	}
+	if rpcListingMissing {
+		// opted in: the listing may answer "missing" until it expires
+		time.Sleep(rpcListTTL)
+	}
 	if st := b.Lookup(ctx, RootInode, "new", &got, attr, false); st != 0 || got != ino {
 		t.Fatalf("b lookup right after a's create: %s", st)
 	}
