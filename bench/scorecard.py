@@ -1,6 +1,6 @@
 """Print the LintDrive vs FlashDrive scorecard from parity.py results.
 
-    python3 bench/scorecard.py LINTDRIVE.json FLASHDRIVE.json [FLASHDRIVE_COLD.json]
+    python3 bench/scorecard.py FLASHDRIVE.json FLASHDRIVE_COLD.json NAME=LINTDRIVE.json [NAME=...]
 
 A tie is within 10% or within 2 ms. Missing values print as "not measured".
 """
@@ -19,10 +19,10 @@ ROWS = [
     ("Warm search, rg, median", "warm_a.search_rg.median", "ms", 1),
     ("First small read after writing, median", "warm_a.small_read_first_after_write.median", "ms", 1),
     ("Repeat small read, median", "warm_a.small_read_repeat.median", "ms", 1),
-    ("Second client: first recursive listing", "cold.first_recursive_listing_ms", "ms", 1),
+    ("Second client: first recursive listing, per file", "cold.first_listing_per_file_ms", "ms/file", 1),
     ("Second client: first small read, median", "cold.first_small_read.median", "ms", 1),
-    ("Second client: first search, per file searched", "cold.first_search_per_file_ms", "ms", 1),
-    ("Second client: warm search, median", "cold.warm_search.median", "ms", 1),
+    ("Second client: first search, per file searched", "cold.first_search_per_file_ms", "ms/file", 1),
+    ("Second client: warm search, median, per file searched", "cold.warm_search_per_file_ms", "ms/file", 1),
     ("Rename, median", "rename.a.median", "ms", 1),
     ("Rename, p95", "rename.a.p95", "ms", 1),
     ("Rename visible on second client, median", "rename.b_visible_ms.median", "ms", 1),
@@ -71,25 +71,43 @@ def fmt(v, unit, scale):
     if v is None:
         return "not measured"
     v = v * abs(scale) if scale > 0 else v
-    if unit == "ms":
-        return f"{v:,.3f} ms" if v < 1 else f"{v:,.1f} ms"
+    if unit.startswith("ms"):
+        return (f"{v:,.3f} " if v < 1 else f"{v:,.1f} ") + unit
     return f"{v:,.2f} {unit}"
 
 
-def main():
-    ld = json.load(open(sys.argv[1]))
-    fd = json.load(open(sys.argv[2]))
-    ld["cold"] = ld.get("cold_b", {})
-    fd["cold"] = json.load(open(sys.argv[3])).get("cold_b_preexisting", {}) if len(sys.argv) > 3 else {}
-    for d in (ld, fd):
-        c = d["cold"]
-        if c.get("first_search_ms") and c.get("text_files"):
+def load(path, cold=None):
+    d = json.load(open(path))
+    d["cold"] = d.get("cold_b") or (json.load(open(cold)).get("cold_b_preexisting", {}) if cold else {})
+    c = d["cold"]
+    # FlashDrive's cold tree has fewer files than LintDrive's, so compare per file.
+    if c.get("text_files"):
+        if c.get("first_search_ms"):
             c["first_search_per_file_ms"] = c["first_search_ms"] / c["text_files"]
-    print("| Workload | LintDrive | FlashDrive | Result |")
-    print("| --- | ---: | ---: | --- |")
+        if c.get("warm_search"):
+            c["warm_search_per_file_ms"] = c["warm_search"]["median"] / c["text_files"]
+    if c.get("files") and c.get("first_recursive_listing_ms"):
+        c["first_listing_per_file_ms"] = c["first_recursive_listing_ms"] / c["files"]
+    return d
+
+
+def main():
+    fd = load(sys.argv[1], sys.argv[2])
+    lds = [(a.split("=", 1)[0], load(a.split("=", 1)[1])) for a in sys.argv[3:]]
+    head = "| Workload | " + " | ".join(n for n, _ in lds) + " | FlashDrive | " + " | ".join("vs FlashDrive" if len(lds) == 1 else n + " vs FlashDrive" for n, _ in lds) + " |"
+    print(head)
+    print("| --- |" + " ---: |" * (len(lds) + 1) + " --- |" * len(lds))
+    tally = {n: {} for n, _ in lds}
     for label, path, unit, scale in ROWS:
-        a, b = get(ld, path), get(fd, path)
-        print(f"| {label} | {fmt(a, unit, scale)} | {fmt(b, unit, scale)} | {verdict(a, b, unit, scale < 0)} |")
+        b = get(fd, path)
+        vals = [get(d, path) for _, d in lds]
+        verdicts = [verdict(a, b, unit, scale < 0) for a in vals]
+        for (n, _), v in zip(lds, verdicts):
+            k = v.split(" ")[0] if v != "not compared" else v
+            tally[n][k] = tally[n].get(k, 0) + 1
+        print(f"| {label} | " + " | ".join(fmt(a, unit, scale) for a in vals) + f" | {fmt(b, unit, scale)} | " + " | ".join(verdicts) + " |")
+    for n, t in tally.items():
+        print(f"\n{n}: " + ", ".join(f"{k} {v}" for k, v in sorted(t.items())))
 
 
 if __name__ == "__main__":
