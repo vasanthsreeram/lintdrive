@@ -1,2 +1,3 @@
 .build/
 lintdrive-juicefs
+__pycache__/

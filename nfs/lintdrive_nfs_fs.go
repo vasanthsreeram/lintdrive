@@ -1,6 +1,12 @@
 // Copied into JuiceFS's cmd package by nfs/build.sh. It exposes a JuiceFS
 // volume through go-nfs, so macOS can mount it with its own NFS client and
 // without macFUSE.
+//
+// go-nfs opens, uses and closes a file for every WRITE call. Done naively
+// against JuiceFS, every WRITE call (tens of KiB from macOS) becomes a flush
+// and a separate object upload. So writes to a file share one open handle,
+// flushed after it has been idle for --write-flush-delay and before anything
+// else touches the file.
 
 package cmd
 
@@ -26,14 +32,14 @@ import (
 type jfsBilly struct {
 	fs      *fs.FileSystem
 	ctx     meta.Context
-	handles *readHandles
+	writers *writeHandles // nil when every WRITE is flushed
 }
 
-func newJfsBilly(jfs *fs.FileSystem, handleTTL time.Duration) *jfsBilly {
+func newJfsBilly(jfs *fs.FileSystem, flushDelay time.Duration) *jfsBilly {
 	ctx := meta.NewContext(uint32(os.Getpid()), uint32(os.Getuid()), []uint32{uint32(os.Getgid())})
 	b := &jfsBilly{fs: jfs, ctx: ctx}
-	if handleTTL > 0 {
-		b.handles = newReadHandles(ctx, handleTTL)
+	if flushDelay > 0 {
+		b.writers = newWriteHandles(ctx, flushDelay)
 	}
 	return b
 }
@@ -57,16 +63,35 @@ func clean(p string) string {
 type fileInfo struct {
 	*fs.FileStat
 	name string
+	size int64
 }
 
 func (i fileInfo) Name() string { return i.name }
+func (i fileInfo) Size() int64  { return i.size }
 func (i fileInfo) Sys() interface{} {
 	a := i.FileStat.Attr()
 	return &nfsfile.FileInfo{Nlink: a.Nlink, UID: a.Uid, GID: a.Gid, Fileid: uint64(i.FileStat.Inode())}
 }
 
-func wrapInfo(st *fs.FileStat, p string) os.FileInfo {
-	return fileInfo{st, path.Base(p)}
+// info wraps a JuiceFS stat for go-nfs. A file with buffered writes reports
+// the length it will have once flushed, so its size never appears to shrink.
+func (b *jfsBilly) info(st *fs.FileStat, p, name string) os.FileInfo {
+	size := st.Size()
+	if b.writers != nil {
+		if n, ok := b.writers.pendingLength(p); ok && n > size {
+			size = n
+		}
+	}
+	return fileInfo{st, name, size}
+}
+
+// settle flushes and closes the buffered writers for p and everything below
+// it, before an operation that must see the stored state or changes it.
+func (b *jfsBilly) settle(p string) error {
+	if b.writers != nil {
+		return b.writers.flush(p)
+	}
+	return nil
 }
 
 func (b *jfsBilly) Create(name string) (billy.File, error) {
@@ -80,8 +105,14 @@ func (b *jfsBilly) Open(name string) (billy.File, error) {
 func (b *jfsBilly) OpenFile(name string, flag int, perm os.FileMode) (billy.File, error) {
 	p := clean(name)
 	write := flag&(os.O_WRONLY|os.O_RDWR) != 0
-	if write || flag&os.O_CREATE != 0 {
-		b.forget(p)
+	plainWrite := write && flag&(os.O_CREATE|os.O_TRUNC|os.O_APPEND|os.O_EXCL) == 0
+
+	// go-nfs opens with O_RDWR and no other flags for each WRITE call.
+	if plainWrite && b.writers != nil {
+		return b.writers.get(b.fs, p)
+	}
+	if err := b.settle(p); err != nil {
+		return nil, err
 	}
 	if flag&os.O_CREATE != 0 {
 		f, e := b.fs.Create(b.ctx, p, uint16(perm.Perm()), 0)
@@ -90,11 +121,6 @@ func (b *jfsBilly) OpenFile(name string, flag int, perm os.FileMode) (billy.File
 		}
 		if e != syscall.EEXIST || flag&os.O_EXCL != 0 {
 			return nil, e
-		}
-	}
-	if !write && b.handles != nil {
-		if f := b.handles.get(b.fs, p); f != nil {
-			return f, nil
 		}
 	}
 	var mode uint32 = vfs.MODE_MASK_R
@@ -107,13 +133,13 @@ func (b *jfsBilly) OpenFile(name string, flag int, perm os.FileMode) (billy.File
 	if e != 0 {
 		return nil, e
 	}
+	jf := &jfsFile{f: f, ctx: b.ctx, name: p}
 	if flag&os.O_TRUNC != 0 && write {
 		if e := f.Truncate(b.ctx, 0); e != 0 {
 			f.Close(b.ctx)
 			return nil, e
 		}
 	}
-	jf := &jfsFile{f: f, ctx: b.ctx, name: p}
 	if flag&os.O_APPEND != 0 {
 		if _, err := jf.Seek(0, io.SeekEnd); err != nil {
 			jf.Close()
@@ -129,7 +155,7 @@ func (b *jfsBilly) Stat(name string) (os.FileInfo, error) {
 	if e != 0 {
 		return nil, e
 	}
-	return wrapInfo(st, p), nil
+	return b.info(st, p, path.Base(p)), nil
 }
 
 func (b *jfsBilly) Lstat(name string) (os.FileInfo, error) {
@@ -138,19 +164,25 @@ func (b *jfsBilly) Lstat(name string) (os.FileInfo, error) {
 	if e != 0 {
 		return nil, e
 	}
-	return wrapInfo(st, p), nil
+	return b.info(st, p, path.Base(p)), nil
 }
 
 func (b *jfsBilly) Rename(from, to string) error {
 	from, to = clean(from), clean(to)
-	b.forget(from)
-	b.forget(to)
+	if err := b.settle(from); err != nil {
+		return err
+	}
+	if err := b.settle(to); err != nil {
+		return err
+	}
 	return errOf(b.fs.Rename(b.ctx, from, to, 0))
 }
 
 func (b *jfsBilly) Remove(name string) error {
 	p := clean(name)
-	b.forget(p)
+	if err := b.settle(p); err != nil {
+		return err
+	}
 	return errOf(b.fs.Delete(b.ctx, p))
 }
 
@@ -181,7 +213,7 @@ func (b *jfsBilly) ReadDir(name string) ([]os.FileInfo, error) {
 	out := make([]os.FileInfo, 0, len(entries))
 	for _, entry := range entries {
 		if st, ok := entry.(*fs.FileStat); ok {
-			out = append(out, fileInfo{st, st.Name()})
+			out = append(out, b.info(st, path.Join(p, st.Name()), st.Name()))
 		}
 	}
 	return out, nil
@@ -222,7 +254,9 @@ func (b *jfsBilly) Capabilities() billy.Capability {
 
 func (b *jfsBilly) withFile(name string, fn func(*fs.File) syscall.Errno) error {
 	p := clean(name)
-	b.forget(p)
+	if err := b.settle(p); err != nil {
+		return err
+	}
 	f, e := b.fs.Open(b.ctx, p, 0)
 	if e != 0 {
 		return e
@@ -247,23 +281,30 @@ func (b *jfsBilly) Chtimes(name string, atime, mtime time.Time) error {
 	})
 }
 
-func (b *jfsBilly) forget(p string) {
-	if b.handles != nil {
-		b.handles.forget(p)
+func (b *jfsBilly) flushAll() {
+	if b.writers != nil {
+		b.writers.flushAll()
 	}
 }
 
-// jfsFile is a billy.File over a JuiceFS file.
+// jfsFile is a billy.File over a JuiceFS file. It keeps its own offset and
+// uses positional reads and writes, so concurrent NFS calls that share a
+// pooled JuiceFS handle cannot move each other's position.
 type jfsFile struct {
-	f      *fs.File
-	ctx    meta.Context
-	name   string
-	shared *sharedHandle // set when the handle is borrowed from readHandles
+	f       *fs.File
+	ctx     meta.Context
+	name    string
+	off     int64
+	release func() // set when the JuiceFS handle is pooled
 }
 
 func (j *jfsFile) Name() string { return j.name }
 
-func (j *jfsFile) Read(p []byte) (int, error) { return j.f.Read(j.ctx, p) }
+func (j *jfsFile) Read(p []byte) (int, error) {
+	n, err := j.ReadAt(p, j.off)
+	j.off += int64(n)
+	return n, err
+}
 
 func (j *jfsFile) ReadAt(p []byte, off int64) (int, error) {
 	n, err := j.f.Pread(j.ctx, p, off)
@@ -274,8 +315,9 @@ func (j *jfsFile) ReadAt(p []byte, off int64) (int, error) {
 }
 
 func (j *jfsFile) Write(p []byte) (int, error) {
-	n, e := j.f.Write(j.ctx, p)
-	return n, errOf(e)
+	n, err := j.WriteAt(p, j.off)
+	j.off += int64(n)
+	return n, err
 }
 
 func (j *jfsFile) WriteAt(p []byte, off int64) (int, error) {
@@ -283,11 +325,27 @@ func (j *jfsFile) WriteAt(p []byte, off int64) (int, error) {
 	return n, errOf(e)
 }
 
-func (j *jfsFile) Seek(off int64, whence int) (int64, error) { return j.f.Seek(j.ctx, off, whence) }
+func (j *jfsFile) Seek(off int64, whence int) (int64, error) {
+	switch whence {
+	case io.SeekStart:
+	case io.SeekCurrent:
+		off += j.off
+	case io.SeekEnd:
+		info, _ := j.f.Stat()
+		off += info.Size()
+	default:
+		return 0, syscall.EINVAL
+	}
+	if off < 0 {
+		return 0, syscall.EINVAL
+	}
+	j.off = off
+	return off, nil
+}
 
 func (j *jfsFile) Close() error {
-	if j.shared != nil {
-		j.shared.release()
+	if j.release != nil {
+		j.release()
 		return nil
 	}
 	return errOf(j.f.Close(j.ctx))
@@ -298,102 +356,141 @@ func (j *jfsFile) Unlock() error { return nil }
 
 func (j *jfsFile) Truncate(size int64) error { return errOf(j.f.Truncate(j.ctx, uint64(size))) }
 
-// readHandles keeps read-only JuiceFS handles open for a short time. go-nfs
-// opens and closes the file on every READ call, and a 4 MiB file arrives as
-// many READ calls; reusing the handle saves a metadata open for each one.
-// Any write, rename, removal or attribute change through this server drops
-// the cached handle. Changes made by other clients are seen once the handle
-// expires, the same window as JuiceFS's own --open-cache.
-type readHandles struct {
-	ctx meta.Context
-	ttl time.Duration
-	mu  sync.Mutex
-	m   map[string]*sharedHandle
-}
-
-type sharedHandle struct {
-	owner   *readHandles
+// pooled is one JuiceFS handle shared by several WRITE calls.
+type pooled struct {
 	f       *fs.File
-	path    string
 	refs    int
-	expires time.Time
+	used    time.Time
 	dead    bool
 }
 
-func newReadHandles(ctx meta.Context, ttl time.Duration) *readHandles {
-	r := &readHandles{ctx: ctx, ttl: ttl, m: map[string]*sharedHandle{}}
+func underPath(k, p string) bool { return k == p || strings.HasPrefix(k, p+"/") }
+
+// writeHandles keeps one read-write handle per file between WRITE calls.
+// JuiceFS uploads each full 4 MiB block in the background as it fills; the
+// rest is flushed when the file has been idle for `delay`, when anything
+// else touches the file, and when the server shuts down. A write is
+// acknowledged to the client before that flush, so a crash of this process
+// loses at most the last `delay` of writes to a file.
+type writeHandles struct {
+	ctx   meta.Context
+	delay time.Duration
+	mu    sync.Mutex
+	m     map[string]*pooled
+}
+
+func newWriteHandles(ctx meta.Context, delay time.Duration) *writeHandles {
+	w := &writeHandles{ctx: ctx, delay: delay, m: map[string]*pooled{}}
+	tick := delay / 4
+	if tick < 20*time.Millisecond {
+		tick = 20 * time.Millisecond
+	}
 	go func() {
-		for range time.Tick(ttl) {
-			r.sweep()
+		for range time.Tick(tick) {
+			w.sweep()
 		}
 	}()
-	return r
+	return w
 }
 
-func (r *readHandles) get(jfs *fs.FileSystem, p string) *jfsFile {
-	r.mu.Lock()
-	if h, ok := r.m[p]; ok && time.Now().Before(h.expires) {
+func (w *writeHandles) get(jfs *fs.FileSystem, p string) (billy.File, error) {
+	w.mu.Lock()
+	if h, ok := w.m[p]; ok && !h.dead {
 		h.refs++
-		r.mu.Unlock()
-		return &jfsFile{f: h.f, ctx: r.ctx, name: p, shared: h}
+		h.used = time.Now()
+		w.mu.Unlock()
+		return &jfsFile{f: h.f, ctx: w.ctx, name: p, release: func() { w.release(h) }}, nil
 	}
-	r.mu.Unlock()
-	f, e := jfs.Open(r.ctx, p, vfs.MODE_MASK_R)
+	w.mu.Unlock()
+	f, e := jfs.Open(w.ctx, p, vfs.MODE_MASK_R|vfs.MODE_MASK_W)
 	if e != 0 {
-		return nil
+		return nil, e
 	}
-	if st, err := f.Stat(); err != nil || st.IsDir() {
-		f.Close(r.ctx)
-		return nil
+	h := &pooled{f: f, refs: 1, used: time.Now()}
+	w.mu.Lock()
+	if old, ok := w.m[p]; ok && !old.dead {
+		// Another call opened it first; use that one.
+		old.refs++
+		old.used = time.Now()
+		w.mu.Unlock()
+		f.Close(w.ctx)
+		return &jfsFile{f: old.f, ctx: w.ctx, name: p, release: func() { w.release(old) }}, nil
 	}
-	h := &sharedHandle{owner: r, f: f, path: p, refs: 1, expires: time.Now().Add(r.ttl)}
-	r.mu.Lock()
-	if old, ok := r.m[p]; ok {
-		old.kill()
-	}
-	r.m[p] = h
-	r.mu.Unlock()
-	return &jfsFile{f: f, ctx: r.ctx, name: p, shared: h}
+	w.m[p] = h
+	w.mu.Unlock()
+	return &jfsFile{f: f, ctx: w.ctx, name: p, release: func() { w.release(h) }}, nil
 }
 
-// kill marks a handle unused by the cache; it is closed once its last reader
-// returns it. The caller holds r.mu.
-func (h *sharedHandle) kill() {
-	h.dead = true
-	if h.refs == 0 {
-		go h.f.Close(h.owner.ctx)
-	}
-}
-
-func (h *sharedHandle) release() {
-	r := h.owner
-	r.mu.Lock()
-	defer r.mu.Unlock()
+func (w *writeHandles) release(h *pooled) {
+	w.mu.Lock()
 	h.refs--
-	if h.dead && h.refs == 0 {
-		go h.f.Close(r.ctx)
-	}
+	h.used = time.Now()
+	w.mu.Unlock()
 }
 
-func (r *readHandles) forget(p string) {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	for k, h := range r.m {
-		if k == p || strings.HasPrefix(k, p+"/") {
-			delete(r.m, k)
-			h.kill()
+// pendingLength is the length a file with buffered writes will have.
+func (w *writeHandles) pendingLength(p string) (int64, bool) {
+	w.mu.Lock()
+	h, ok := w.m[p]
+	w.mu.Unlock()
+	if !ok {
+		return 0, false
+	}
+	info, _ := h.f.Stat()
+	return info.Size(), true
+}
+
+// take removes the handles for p and everything below it from the pool and
+// waits for in-flight calls on them to finish.
+func (w *writeHandles) take(match func(string, *pooled) bool) []*pooled {
+	var out []*pooled
+	w.mu.Lock()
+	for k, h := range w.m {
+		if match(k, h) {
+			delete(w.m, k)
+			h.dead = true
+			out = append(out, h)
 		}
 	}
+	w.mu.Unlock()
+	for _, h := range out {
+		for {
+			w.mu.Lock()
+			busy := h.refs > 0
+			w.mu.Unlock()
+			if !busy {
+				break
+			}
+			time.Sleep(time.Millisecond)
+		}
+	}
+	return out
 }
 
-func (r *readHandles) sweep() {
+func (w *writeHandles) closeAll(hs []*pooled) error {
+	var first error
+	for _, h := range hs {
+		if e := h.f.Close(w.ctx); e != 0 && first == nil {
+			first = e
+		}
+	}
+	return first
+}
+
+func (w *writeHandles) flush(p string) error {
+	return w.closeAll(w.take(func(k string, _ *pooled) bool { return underPath(k, p) }))
+}
+
+func (w *writeHandles) flushAll() {
+	if err := w.closeAll(w.take(func(string, *pooled) bool { return true })); err != nil {
+		logger.Errorf("flush on exit: %s", err)
+	}
+}
+
+func (w *writeHandles) sweep() {
 	now := time.Now()
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	for k, h := range r.m {
-		if now.After(h.expires) {
-			delete(r.m, k)
-			h.kill()
-		}
+	idle := w.take(func(_ string, h *pooled) bool { return h.refs == 0 && now.Sub(h.used) >= w.delay })
+	if err := w.closeAll(idle); err != nil {
+		logger.Errorf("flush: %s", err)
 	}
 }
