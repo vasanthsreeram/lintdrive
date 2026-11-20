@@ -49,6 +49,10 @@ func init() {
 // can keep the stale answer until the directory changes again.
 var rpcListingMissing = os.Getenv("LDRPC_LISTING_MISSING") != ""
 
+// LDRPC_NO_WATCH=1 turns off the server's change notices; the client then
+// keeps its short cache times.
+var rpcNoWatch = os.Getenv("LDRPC_NO_WATCH") != ""
+
 // LDRPC_TRACE=1 logs each request the server answers, with its duration.
 var rpcTrace = os.Getenv("LDRPC_TRACE") != ""
 
@@ -81,6 +85,14 @@ type rpcCtx struct {
 	Gids     []uint32
 	Sid      uint64
 	Open     []Ino
+	Wid      uint64 // the client's watch id, so it is not told of its own changes
+}
+
+// rpcInval tells a client that a directory's entries (Dir) or an inode's
+// attributes (Ino) changed; Seq orders it against replies.
+type rpcInval struct {
+	Dir, Ino Ino
+	Seq      uint64
 }
 
 type rpcSlice struct {
@@ -112,6 +124,9 @@ type RPCReq struct {
 }
 
 type RPCResp struct {
+	// the server's change counter when the request started; see rpcCache.invalSeq
+	Seq       uint64
+	Invals    []rpcInval
 	Errno     uint32
 	Err       string
 	Ino, Ino2 Ino
@@ -168,6 +183,21 @@ type rpcMeta struct {
 	newSpace, newInodes int64
 	clientMu            sync.Mutex
 	cache               rpcCache
+	wid                 uint64
+}
+
+// watch keeps a request open on the server that returns other clients'
+// changes; while it works the cache keeps entries for rpcWatchTTL.
+func (m *rpcMeta) watch() {
+	for {
+		r, err := m.call(&RPCReq{Op: "watch", U64a: m.wid})
+		if err != nil {
+			m.cache.unwatch()
+			time.Sleep(time.Second)
+			continue
+		}
+		m.cache.invalidate(r.Invals, r.Bool)
+	}
 }
 
 func newRPCMeta(driver, addr string, conf *Config) (Meta, error) {
@@ -175,9 +205,12 @@ func newRPCMeta(driver, addr string, conf *Config) (Meta, error) {
 	if err != nil {
 		return nil, fmt.Errorf("connect to metadata server %s: %s", addr, err)
 	}
-	m := &rpcMeta{addr: addr, client: c, cache: newRPCCache()}
+	m := &rpcMeta{addr: addr, client: c, cache: newRPCCache(), wid: uint64(time.Now().UnixNano())<<8 | uint64(os.Getpid()&0xff)}
 	m.baseMeta = newBaseMeta(driver+"://"+addr, conf)
 	m.en = m
+	if !rpcNoWatch {
+		go m.watch()
+	}
 	return m, nil
 }
 
@@ -195,7 +228,7 @@ func dialRPC(addr string) (*rpc.Client, error) {
 }
 
 func (m *rpcMeta) ctx(ctx Context, withOpen bool) rpcCtx {
-	c := rpcCtx{Sid: m.sid}
+	c := rpcCtx{Sid: m.sid, Wid: m.wid}
 	if ctx != nil {
 		c.Pid, c.Uid, c.Gids = ctx.Pid(), ctx.Uid(), ctx.Gids()
 	}
@@ -421,7 +454,7 @@ func (m *rpcMeta) doGetAttr(ctx Context, inode Ino, attr *Attr) syscall.Errno {
 	r, st := m.callErrno(m.attrReq("doGetAttr", ctx, inode, attr))
 	if st == 0 {
 		if r.Attr.Typ == TypeDirectory {
-			m.cache.putAttr(inode, &r.Attr, rpcListTTL)
+			m.cache.putAttr(inode, &r.Attr, rpcListTTL, r.Seq)
 		}
 		if attr != nil {
 			*attr = r.Attr
@@ -467,7 +500,7 @@ func (m *rpcMeta) doLookup(ctx Context, parent Ino, name string, inode *Ino, att
 	gen := m.cache.generation()
 	r, st := m.callErrno(req)
 	if r != nil && r.Listed {
-		m.cache.putListing(parent, r.Listing, gen)
+		m.cache.putListing(parent, r.Listing, gen, r.Seq)
 	}
 	switch st {
 	case 0:
@@ -479,7 +512,7 @@ func (m *rpcMeta) doLookup(ctx Context, parent Ino, name string, inode *Ino, att
 			m.of.Update(r.Ino, attr)
 		}
 	case syscall.ENOENT:
-		m.cache.putMissing(parent, name)
+		m.cache.putMissing(parent, name, r.Seq)
 	}
 	return st
 }
@@ -500,7 +533,7 @@ func (m *rpcMeta) doMknod(ctx Context, parent Ino, name string, _type uint8, mod
 			*attr = r.Attr
 		}
 		if st == 0 {
-			m.cache.putEntry(parent, name, r.Ino, &r.Attr)
+			m.cache.putEntry(parent, name, r.Ino, &r.Attr, r.Seq)
 		}
 	}
 	m.cache.changed(parent, name, st, true)
@@ -540,7 +573,7 @@ func (m *rpcMeta) doUnlink(ctx Context, parent Ino, name string, attr *Attr, ski
 			m.of.InvalidateChunk(r.Ino, invalidateAttrOnly)
 		}
 		if st == 0 {
-			m.cache.putMissing(parent, name)
+			m.cache.putMissing(parent, name, r.Seq)
 		}
 	}
 	m.cache.changed(parent, name, st, false)
@@ -565,7 +598,7 @@ func (m *rpcMeta) doRmdir(ctx Context, parent Ino, name string, inode *Ino, attr
 			m.cache.dropAttr(r.Ino)
 		}
 		if st == 0 {
-			m.cache.putMissing(parent, name)
+			m.cache.putMissing(parent, name, r.Seq)
 		}
 	}
 	m.cache.changed(parent, name, st, false)
@@ -613,7 +646,7 @@ func (m *rpcMeta) doReaddir(ctx Context, inode Ino, plus uint8, entries *[]*Entr
 			}
 		}
 		if limit < 0 && len(r.Entries) <= rpcListMax {
-			m.cache.putListing(inode, r.Entries, gen)
+			m.cache.putListing(inode, r.Entries, gen, r.Seq)
 		}
 	}
 	return st
@@ -646,8 +679,8 @@ func (m *rpcMeta) doRename(ctx Context, parentSrc Ino, nameSrc string, parentDst
 			m.of.InvalidateChunk(r.Ino2, invalidateAttrOnly)
 		}
 		if st == 0 && flags&RenameExchange == 0 {
-			m.cache.putMissing(parentSrc, nameSrc)
-			m.cache.putEntry(parentDst, nameDst, r.Ino, &r.Attr)
+			m.cache.putMissing(parentSrc, nameSrc, r.Seq)
+			m.cache.putEntry(parentDst, nameDst, r.Ino, &r.Attr, r.Seq)
 		}
 	}
 	if flags&RenameExchange != 0 {
@@ -973,7 +1006,20 @@ func (m *rpcMeta) ListLocks(ctx context.Context, inode Ino) ([]PLockItem, []FLoc
 // ---------------------------------------------------------------- server
 
 // RPCServer runs engine calls from ldrpc clients against a local SQL engine.
-type RPCServer struct{ m *dbMeta }
+type RPCServer struct {
+	m        *dbMeta
+	seq      uint64 // counts changes; see publish
+	wmu      sync.Mutex
+	watchers map[uint64]*rpcWatcher
+}
+
+type rpcWatcher struct {
+	mu       sync.Mutex
+	items    []rpcInval
+	overflow bool
+	wake     chan struct{}
+	last     time.Time
+}
 
 // ServeRPC answers ldrpc clients on l with the SQL engine m (from NewClient
 // on a database URL). Each connection is served until it closes.
@@ -983,7 +1029,7 @@ func ServeRPC(meta Meta, l net.Listener) error {
 		return fmt.Errorf("the metadata server needs a SQL database, got %s", meta.Name())
 	}
 	s := rpc.NewServer()
-	if err := s.RegisterName("M", &RPCServer{m}); err != nil {
+	if err := s.RegisterName("M", &RPCServer{m: m, watchers: map[uint64]*rpcWatcher{}}); err != nil {
 		return err
 	}
 	for {
@@ -1043,6 +1089,11 @@ func (s *RPCServer) Do(q *RPCReq, r *RPCResp) error {
 			logger.Infof("rpc %s ino=%d name=%q errno=%d %s", q.Op, q.Ino, q.Name, r.Errno, time.Since(t0))
 		}()
 	}
+	if q.Op == "watch" {
+		s.watch(q.U64a, r)
+		return nil
+	}
+	r.Seq = atomic.LoadUint64(&s.seq)
 	ctx := s.context(q.Ctx)
 	var attr *Attr
 	if q.Bool || q.Op == "doUnlink" || q.Op == "doRmdir" || q.Op == "doRename" || q.Op == "doMknod" {
@@ -1126,7 +1177,7 @@ func (s *RPCServer) Do(q *RPCReq, r *RPCResp) error {
 		// the engine does not report the inode it removed; when the client
 		// has files open, look it up in the same request so the client can
 		// drop that file's cached attributes
-		if len(q.Ctx.Open) > 0 {
+		if len(q.Ctx.Open) > 0 || s.watched() {
 			var ino Ino
 			if m.doLookup(ctx, q.Ino, q.Name, &ino, nil) == 0 {
 				r.Ino = ino
@@ -1244,6 +1295,28 @@ func (s *RPCServer) Do(q *RPCReq, r *RPCResp) error {
 	default:
 		return fmt.Errorf("unknown metadata operation %q", q.Op)
 	}
+	if st == 0 && r.Err == "" {
+		switch q.Op {
+		case "doMknod":
+			s.publish(q.Ctx.Wid, rpcInval{Dir: q.Ino})
+		case "doLink":
+			s.publish(q.Ctx.Wid, rpcInval{Dir: q.Ino2}, rpcInval{Ino: q.Ino})
+		case "doUnlink":
+			s.publish(q.Ctx.Wid, rpcInval{Dir: q.Ino}, rpcInval{Ino: r.Ino})
+		case "doRmdir":
+			s.publish(q.Ctx.Wid, rpcInval{Dir: q.Ino}, rpcInval{Dir: r.Ino}, rpcInval{Ino: r.Ino})
+		case "doRename":
+			s.publish(q.Ctx.Wid, rpcInval{Dir: q.Ino}, rpcInval{Dir: q.Ino2}, rpcInval{Ino: r.Ino}, rpcInval{Ino: r.Ino2})
+		case "doBatchUnlink":
+			items := []rpcInval{{Dir: q.Ino}}
+			for _, e := range q.Entries {
+				items = append(items, rpcInval{Ino: e.Inode})
+			}
+			s.publish(q.Ctx.Wid, items...)
+		case "doSetAttr", "doWrite", "doTruncate", "doFallocate":
+			s.publish(q.Ctx.Wid, rpcInval{Ino: q.Ino})
+		}
+	}
 	r.Errno = uint32(st) | r.Errno
 	return nil
 }
@@ -1256,6 +1329,77 @@ func (s *RPCServer) list(ctx Context, dir Ino) ([]*Entry, bool) {
 		return nil, false
 	}
 	return entries, true
+}
+
+func (s *RPCServer) watched() bool {
+	s.wmu.Lock()
+	defer s.wmu.Unlock()
+	return len(s.watchers) > 1
+}
+
+// publish queues a change for every watching client but the one that made it.
+func (s *RPCServer) publish(origin uint64, items ...rpcInval) {
+	s.wmu.Lock()
+	defer s.wmu.Unlock()
+	seq := atomic.AddUint64(&s.seq, 1)
+	for id, w := range s.watchers {
+		if id == origin {
+			continue
+		}
+		w.mu.Lock()
+		if time.Since(w.last) > time.Minute {
+			w.mu.Unlock()
+			delete(s.watchers, id) // gone; it starts afresh if it comes back
+			continue
+		}
+		if len(w.items) > 100000 {
+			w.items, w.overflow = nil, true
+		}
+		if !w.overflow {
+			for _, it := range items {
+				if it.Dir != 0 || it.Ino != 0 {
+					it.Seq = seq
+					w.items = append(w.items, it)
+				}
+			}
+		}
+		w.mu.Unlock()
+		select {
+		case w.wake <- struct{}{}:
+		default:
+		}
+	}
+}
+
+// watch answers with the changes queued for client id, waiting up to 20 s
+// for one. A new watcher answers at once with Bool set: the client must drop
+// what it cached before, since it may have missed changes.
+func (s *RPCServer) watch(id uint64, r *RPCResp) {
+	s.wmu.Lock()
+	w, ok := s.watchers[id]
+	if !ok {
+		w = &rpcWatcher{wake: make(chan struct{}, 1), last: time.Now()}
+		s.watchers[id] = w
+	}
+	s.wmu.Unlock()
+	if !ok {
+		r.Bool = true
+		return
+	}
+	w.mu.Lock()
+	w.last = time.Now()
+	empty := len(w.items) == 0 && !w.overflow
+	w.mu.Unlock()
+	if empty {
+		select {
+		case <-w.wake:
+		case <-time.After(20 * time.Second):
+		}
+	}
+	w.mu.Lock()
+	r.Invals, r.Bool = w.items, w.overflow
+	w.items, w.overflow, w.last = nil, false, time.Now()
+	w.mu.Unlock()
 }
 
 // newSession records a client's session under the id the client chose. It
@@ -1304,6 +1448,9 @@ const (
 	// a name found missing is remembered only long enough to answer the
 	// repeated lookups of one operation
 	rpcMissingTTL = 50 * time.Millisecond
+	// While the server's change notices arrive (rpcMeta.watch), everything
+	// is kept this long, and a listing also answers for missing names.
+	rpcWatchTTL = 10 * time.Second
 )
 
 type rpcEntryKey struct {
@@ -1314,6 +1461,7 @@ type rpcEntryKey struct {
 type rpcEntry struct {
 	ino Ino // 0: the name does not exist
 	exp time.Time
+	gen uint64 // the directory's dirGen when cached
 }
 
 type rpcAttr struct {
@@ -1334,6 +1482,12 @@ type rpcCache struct {
 	// listing fetched while one finished may miss it and is not kept.
 	changes uint64
 	puts    int
+	// watching: the server's change notices are arriving. invalSeq is the
+	// newest notice applied; a reply that started before it may predate
+	// that change and is not cached. dirGen counts notices per directory.
+	watching bool
+	invalSeq uint64
+	dirGen   map[Ino]uint64
 }
 
 type rpcDir struct {
@@ -1345,7 +1499,69 @@ type rpcDir struct {
 const rpcListMax = 4096
 
 func newRPCCache() rpcCache {
-	return rpcCache{entries: make(map[rpcEntryKey]rpcEntry), attrs: make(map[Ino]rpcAttr), dirs: make(map[Ino]*rpcDir)}
+	return rpcCache{entries: make(map[rpcEntryKey]rpcEntry), attrs: make(map[Ino]rpcAttr), dirs: make(map[Ino]*rpcDir), dirGen: make(map[Ino]uint64)}
+}
+
+// ttl is how long to keep something: base, or rpcWatchTTL while watching.
+// Called with the lock held.
+func (c *rpcCache) ttl(base time.Duration) time.Duration {
+	if c.watching {
+		return rpcWatchTTL
+	}
+	return base
+}
+
+// stale reports whether a reply that started at server change seq may be
+// older than a change already applied. Called with the lock held.
+func (c *rpcCache) stale(seq uint64) bool { return seq < c.invalSeq }
+
+func (c *rpcCache) flush() {
+	c.entries = make(map[rpcEntryKey]rpcEntry)
+	c.attrs = make(map[Ino]rpcAttr)
+	c.dirs = make(map[Ino]*rpcDir)
+	c.dirGen = make(map[Ino]uint64)
+	c.changes++
+}
+
+// unwatch drops everything kept on the strength of change notices.
+func (c *rpcCache) unwatch() {
+	c.Lock()
+	defer c.Unlock()
+	if c.watching {
+		c.watching = false
+		c.flush()
+	}
+}
+
+// invalidate applies change notices; reset means some may have been missed.
+func (c *rpcCache) invalidate(items []rpcInval, reset bool) {
+	c.Lock()
+	defer c.Unlock()
+	if reset {
+		// a new watcher, perhaps on a restarted server whose counter began
+		// again at 0: drop everything and start counting afresh
+		c.flush()
+		c.invalSeq = 0
+		c.watching = true
+		return
+	}
+	c.watching = true // the server kept this client's queue: nothing was missed
+	for _, it := range items {
+		if it.Dir != 0 {
+			c.dirGen[it.Dir]++
+			delete(c.dirs, it.Dir)
+			delete(c.attrs, it.Dir)
+		}
+		if it.Ino != 0 {
+			delete(c.attrs, it.Ino)
+		}
+		if it.Seq > c.invalSeq {
+			c.invalSeq = it.Seq
+		}
+	}
+	if len(items) > 0 {
+		c.changes++
+	}
 }
 
 func (c *rpcCache) generation() uint64 {
@@ -1354,20 +1570,21 @@ func (c *rpcCache) generation() uint64 {
 	return c.changes
 }
 
-func (c *rpcCache) putListing(dir Ino, entries []*Entry, gen uint64) {
+func (c *rpcCache) putListing(dir Ino, entries []*Entry, gen, seq uint64) {
 	now := time.Now()
-	exp := now.Add(rpcListTTL)
 	c.Lock()
 	defer c.Unlock()
-	if c.changes != gen {
+	if c.changes != gen || c.stale(seq) {
 		return
 	}
+	exp := now.Add(c.ttl(rpcListTTL))
+	dg := c.dirGen[dir]
 	d := &rpcDir{names: make(map[string]bool, len(entries)), exp: exp}
 	for _, e := range entries {
 		name := string(e.Name)
 		d.names[name] = true
 		if e.Attr != nil && e.Attr.Full {
-			c.entries[rpcEntryKey{dir, name}] = rpcEntry{e.Inode, exp}
+			c.entries[rpcEntryKey{dir, name}] = rpcEntry{e.Inode, exp, dg}
 			c.attrs[e.Inode] = rpcAttr{*e.Attr, exp}
 		}
 	}
@@ -1387,7 +1604,7 @@ func (c *rpcCache) listing(dir Ino) ([]*Entry, bool) {
 	out := make([]*Entry, 0, len(d.names))
 	for name := range d.names {
 		e, ok := c.entries[rpcEntryKey{dir, name}]
-		if !ok || e.ino == 0 || now.After(e.exp) {
+		if !ok || e.ino == 0 || now.After(e.exp) || e.gen != c.dirGen[dir] {
 			return nil, false
 		}
 		a, ok := c.attrs[e.ino]
@@ -1471,13 +1688,17 @@ func (c *rpcCache) getAttr(ino Ino) (Attr, bool) {
 	return a.attr, true
 }
 
-func (c *rpcCache) putAttr(ino Ino, attr *Attr, ttl time.Duration) {
+func (c *rpcCache) putAttr(ino Ino, attr *Attr, ttl time.Duration, seq uint64) {
 	if ino == 0 || !attr.Full {
 		return
 	}
 	now := time.Now()
 	c.Lock()
-	c.attrs[ino] = rpcAttr{*attr, now.Add(ttl)}
+	if c.stale(seq) {
+		c.Unlock()
+		return
+	}
+	c.attrs[ino] = rpcAttr{*attr, now.Add(c.ttl(ttl))}
 	c.prune(now)
 	c.Unlock()
 }
@@ -1509,13 +1730,13 @@ func (c *rpcCache) lookup(parent Ino, name string, wantAttr bool) (Ino, Attr, sy
 	c.Lock()
 	defer c.Unlock()
 	e, ok := c.entries[rpcEntryKey{parent, name}]
-	if !ok || now.After(e.exp) {
+	if !ok || now.After(e.exp) || e.gen != c.dirGen[parent] {
 		// A listing answers only for AppleDouble names ("._name"), which
 		// only macOS itself looks up, around each create, rename and delete.
 		// Another name may have been created since the listing was taken,
 		// and a stale "missing" answer can stick in macOS's own cache of
 		// missing names, so those go to the server.
-		if rpcListingMissing || strings.HasPrefix(name, "._") {
+		if c.watching || rpcListingMissing || strings.HasPrefix(name, "._") {
 			if d, ok := c.dirs[parent]; ok && now.Before(d.exp) && !d.names[name] {
 				return 0, Attr{}, syscall.ENOENT, true
 			}
@@ -1532,22 +1753,31 @@ func (c *rpcCache) lookup(parent Ino, name string, wantAttr bool) (Ino, Attr, sy
 	return e.ino, a.attr, 0, true
 }
 
-func (c *rpcCache) putEntry(parent Ino, name string, ino Ino, attr *Attr) {
+func (c *rpcCache) putEntry(parent Ino, name string, ino Ino, attr *Attr, seq uint64) {
 	if ino == 0 || !attr.Full {
 		return
 	}
 	now := time.Now()
 	c.Lock()
-	c.entries[rpcEntryKey{parent, name}] = rpcEntry{ino, now.Add(rpcCacheTTL)}
-	c.attrs[ino] = rpcAttr{*attr, now.Add(rpcCacheTTL)}
+	if c.stale(seq) {
+		c.Unlock()
+		return
+	}
+	exp := now.Add(c.ttl(rpcCacheTTL))
+	c.entries[rpcEntryKey{parent, name}] = rpcEntry{ino, exp, c.dirGen[parent]}
+	c.attrs[ino] = rpcAttr{*attr, exp}
 	c.prune(now)
 	c.Unlock()
 }
 
-func (c *rpcCache) putMissing(parent Ino, name string) {
+func (c *rpcCache) putMissing(parent Ino, name string, seq uint64) {
 	now := time.Now()
 	c.Lock()
-	c.entries[rpcEntryKey{parent, name}] = rpcEntry{0, now.Add(rpcMissingTTL)}
+	if c.stale(seq) {
+		c.Unlock()
+		return
+	}
+	c.entries[rpcEntryKey{parent, name}] = rpcEntry{0, now.Add(c.ttl(rpcMissingTTL)), c.dirGen[parent]}
 	c.prune(now)
 	c.Unlock()
 }

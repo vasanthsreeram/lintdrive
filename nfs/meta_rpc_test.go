@@ -263,9 +263,13 @@ func TestRPCListingDoesNotHideNewNames(t *testing.T) {
 	if st := a.Create(ctx, RootInode, "new", 0644, 022, 0, &ino, attr); st != 0 {
 		t.Fatalf("create: %s", st)
 	}
-	if rpcListingMissing {
+	switch {
+	case rpcListingMissing && rpcNoWatch:
 		// opted in: the listing may answer "missing" until it expires
 		time.Sleep(rpcListTTL)
+	case !rpcNoWatch:
+		// the server's change notice reaches b within moments
+		waitFor(t, "b sees new", func() bool { return b.Lookup(ctx, RootInode, "new", &got, attr, false) == 0 })
 	}
 	if st := b.Lookup(ctx, RootInode, "new", &got, attr, false); st != 0 || got != ino {
 		t.Fatalf("b lookup right after a's create: %s", st)
@@ -273,4 +277,57 @@ func TestRPCListingDoesNotHideNewNames(t *testing.T) {
 	if st := b.Lookup(ctx, RootInode, "._new", &got, attr, false); st != syscall.ENOENT {
 		t.Fatalf("b lookup of ._new: %s", st)
 	}
+}
+
+func waitFor(t *testing.T, what string, ok func() bool) {
+	t.Helper()
+	deadline := time.Now().Add(200 * time.Millisecond)
+	for !ok() {
+		if time.Now().After(deadline) {
+			t.Fatalf("%s: not within 200 ms", what)
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+}
+
+// With change notices a client keeps entries for seconds; another client's
+// removal, write or rename must still reach it within moments.
+func TestRPCChangeNotices(t *testing.T) {
+	if rpcNoWatch {
+		t.Skip("change notices are off (LDRPC_NO_WATCH)")
+	}
+	_, a, b := rpcPair(t)
+	ctx := Background()
+	var ino, got Ino
+	attr := &Attr{}
+	if st := a.Create(ctx, RootInode, "f", 0644, 022, 0, &ino, attr); st != 0 {
+		t.Fatalf("create: %s", st)
+	}
+	_ = a.Close(ctx, ino)
+	waitFor(t, "b sees f", func() bool { return b.Lookup(ctx, RootInode, "f", &got, attr, false) == 0 })
+	waitFor(t, "b is watching", func() bool { bm := b.(*rpcMeta); bm.cache.Lock(); defer bm.cache.Unlock(); return bm.cache.watching })
+	// b now has f cached: a writes to it
+	var sliceID uint64
+	if st := a.NewSlice(ctx, &sliceID); st != 0 {
+		t.Fatalf("new slice: %s", st)
+	}
+	if st := a.Write(ctx, ino, 0, 0, Slice{Id: sliceID, Size: 50, Len: 50}, time.Now()); st != 0 {
+		t.Fatalf("write: %s", st)
+	}
+	waitFor(t, "b sees the new length", func() bool { return b.GetAttr(ctx, ino, attr) == 0 && attr.Length == 50 })
+	// a renames it away, then removes it
+	if st := a.Rename(ctx, RootInode, "f", RootInode, "g", 0, &got, attr); st != 0 {
+		t.Fatalf("rename: %s", st)
+	}
+	waitFor(t, "b loses f", func() bool { return b.Lookup(ctx, RootInode, "f", &got, attr, false) == syscall.ENOENT })
+	waitFor(t, "b sees g", func() bool { return b.Lookup(ctx, RootInode, "g", &got, attr, false) == 0 })
+	if st := a.Unlink(ctx, RootInode, "g"); st != 0 {
+		t.Fatalf("unlink: %s", st)
+	}
+	waitFor(t, "b loses g", func() bool { return b.Lookup(ctx, RootInode, "g", &got, attr, false) == syscall.ENOENT })
+	var entries []*Entry
+	waitFor(t, "b's listing is empty", func() bool {
+		entries = nil
+		return b.Readdir(ctx, RootInode, 0, &entries) == 0 && len(entries) == 2
+	})
 }
