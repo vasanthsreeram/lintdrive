@@ -53,6 +53,26 @@ would need two-way metadata replication. The folder-sync engine in
 `crates/sync` (PR #9) uploads through the portal API, not the mounted
 volume, so only its conflict rule is reused.
 
+## Directory times
+
+macOS keeps a directory's cached names and listing for as long as the
+directory's time is unchanged, so the time reported must change whenever the
+entries served change, and must never be newer than them:
+
+- A directory held here reports the later of its local and shared times.
+- A shared directory's time comes from its own cached listing, read just
+  before its entries, not from its parent's listing.
+- go-nfs reads a directory's attributes after its entries; the attributes
+  read before the entries are pinned for 200 ms so a refresh in between cannot
+  pair old entries with a new time.
+- JuiceFS does not update a directory's time within 100 ms of its last update
+  (`--skip-dir-mtime`), so a burst of uploads can end with the time it had
+  mid-burst. When a refresh sees a listing's entries change, the time reported
+  moves to the moment it saw the change.
+
+Without these, a second client missed a few of 472 copied files in about one
+run in three, indefinitely.
+
 ## NFS file handles and IDs
 
 go-nfs's caching handler already gives out handles by path (a UUID per path),
