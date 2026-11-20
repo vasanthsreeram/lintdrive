@@ -134,6 +134,7 @@ type localFirst struct {
 	lmu       sync.Mutex
 	listings  map[string]*lfListing
 	fetchFail time.Time // last time the shared volume did not answer a listing
+	rootInfo  os.FileInfo
 
 	copyMu sync.Mutex
 	wake   chan struct{}
@@ -419,6 +420,31 @@ func (l *localFirst) fetch(d string) (map[string]os.FileInfo, error) {
 	return m, nil
 }
 
+// fetchRoot reads the shared volume's root attributes (refreshed every
+// second with the listings).
+func (l *localFirst) fetchRoot() (os.FileInfo, error) {
+	ch := make(chan os.FileInfo, 1)
+	go func() {
+		fi, err := l.lower.Lstat("/")
+		if err != nil {
+			fi = nil
+		}
+		ch <- fi
+	}()
+	select {
+	case fi := <-ch:
+		if fi == nil {
+			return nil, syscall.EIO
+		}
+		l.lmu.Lock()
+		l.rootInfo = fi
+		l.lmu.Unlock()
+		return fi, nil
+	case <-time.After(3 * time.Second):
+		return nil, syscall.EIO
+	}
+}
+
 // listing is the shared volume's entries in directory d.
 func (l *localFirst) listing(d string) (map[string]os.FileInfo, error) {
 	l.lmu.Lock()
@@ -484,7 +510,13 @@ func (l *localFirst) noteLower(p string, fi os.FileInfo) {
 
 func (l *localFirst) lowerLstat(p string) (os.FileInfo, error) {
 	if p == "/" {
-		return l.lower.Lstat("/")
+		l.lmu.Lock()
+		fi := l.rootInfo
+		l.lmu.Unlock()
+		if fi != nil {
+			return fi, nil
+		}
+		return l.fetchRoot()
 	}
 	ents, err := l.listing(path.Dir(p))
 	if err != nil {
@@ -499,6 +531,10 @@ func (l *localFirst) lowerLstat(p string) (os.FileInfo, error) {
 // refresh re-reads the listings in use, and drops this computer's clean
 // copies of files another device changed or deleted.
 func (l *localFirst) refresh() {
+	if _, err := l.fetchRoot(); err != nil {
+		l.setOnline(false, err)
+		return
+	}
 	l.lmu.Lock()
 	var dirs []string
 	now := time.Now()
@@ -584,9 +620,36 @@ func (l *localFirst) upperLstat(p string) (os.FileInfo, bool) {
 	return lfInfo{fi, path.Base(p)}, true
 }
 
+// lfDirInfo is a merged directory. Its time is the later of the two
+// copies', so the Mac notices another device's changes in it (macOS keeps
+// its cached names and listing while a directory's time is unchanged).
+type lfDirInfo struct {
+	lfInfo
+	mtime time.Time
+}
+
+func (i lfDirInfo) ModTime() time.Time { return i.mtime }
+
+func (l *localFirst) mergedDir(p string, up os.FileInfo) os.FileInfo {
+	l.mu.Lock()
+	merge := p == "/" || !l.lowerHidden(p) && !l.opaque[p]
+	l.mu.Unlock()
+	if !merge {
+		return up
+	}
+	lf, err := l.lowerLstat(p)
+	if err != nil || !lf.IsDir() || !lf.ModTime().After(up.ModTime()) {
+		return up
+	}
+	return lfDirInfo{up.(lfInfo), lf.ModTime()}
+}
+
 func (l *localFirst) Lstat(name string) (os.FileInfo, error) {
 	p := clean(name)
 	if fi, ok := l.upperLstat(p); ok {
+		if fi.IsDir() {
+			return l.mergedDir(p, fi), nil
+		}
 		return fi, nil
 	}
 	if p != "/" && (l.hidden(p) || strings.HasPrefix(path.Base(p), lfUploadPrefix)) {
@@ -622,7 +685,11 @@ func (l *localFirst) ReadDir(name string) ([]os.FileInfo, error) {
 		upperDir = true
 		for _, e := range ents {
 			if fi, err := e.Info(); err == nil {
-				out[e.Name()] = lfInfo{fi, e.Name()}
+				var info os.FileInfo = lfInfo{fi, e.Name()}
+				if fi.IsDir() {
+					info = l.mergedDir(path.Join(p, e.Name()), info)
+				}
+				out[e.Name()] = info
 			}
 		}
 	}

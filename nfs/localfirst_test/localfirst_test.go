@@ -574,3 +574,37 @@ func TestCreatesWhileSyncRuns(t *testing.T) {
 	}
 	sameTree(t, "shared", tree(t, lower, "/"), want)
 }
+
+// A directory held here shows a new time when another device changes it,
+// so the Mac drops its cached names and listing.
+func TestDirectoryTimeFollowsSharedChanges(t *testing.T) {
+	lower, state := setup(t)
+	os.MkdirAll(filepath.Join(lower.root, "d"), 0o755)
+	l := open(t, lower, state, "Mac")
+	write(t, l, "/d/mine", []byte("x"))
+	l.start()
+	defer l.close()
+	before, err := l.Lstat("/d")
+	if err != nil {
+		t.Fatal(err)
+	}
+	rootBefore, _ := l.Lstat("/")
+	later := time.Now().Add(3 * time.Second)
+	os.WriteFile(filepath.Join(lower.root, "d", "theirs"), []byte("t"), 0o644)
+	os.Chtimes(filepath.Join(lower.root, "d"), later, later)
+	os.Mkdir(filepath.Join(lower.root, "new"), 0o755)
+	os.Chtimes(lower.root, later, later)
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		after, _ := l.Lstat("/d")
+		rootAfter, _ := l.Lstat("/")
+		if after.ModTime().After(before.ModTime()) && rootAfter.ModTime().After(rootBefore.ModTime()) {
+			if _, err := l.Lstat("/d/theirs"); err != nil {
+				t.Fatalf("new shared file not visible: %v", err)
+			}
+			return
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+	t.Fatal("directory time did not change")
+}
