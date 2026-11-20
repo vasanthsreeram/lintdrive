@@ -38,6 +38,7 @@ struct Desktop {
     mount_point: String,
     cache: MountCache,
     close_after_unmount: bool,
+    screenshot: Option<(PathBuf, std::time::Instant, bool)>,
 }
 
 impl Desktop {
@@ -78,6 +79,9 @@ impl Desktop {
             mount_point,
             cache: MountCache::default(),
             close_after_unmount: false,
+            // For docs: LINTDRIVE_SCREENSHOT=file.bmp saves the window after 4 seconds.
+            screenshot: std::env::var_os("LINTDRIVE_SCREENSHOT")
+                .map(|path| (PathBuf::from(path), std::time::Instant::now(), false)),
         }
     }
 
@@ -93,6 +97,7 @@ impl Desktop {
 
 impl eframe::App for Desktop {
     fn update(&mut self, context: &egui::Context, _frame: &mut eframe::Frame) {
+        self.take_screenshot(context);
         while let Ok(update) = self.updates.try_recv() {
             if self.phase == Phase::Busy && !update.command_finished {
                 continue;
@@ -142,14 +147,16 @@ impl eframe::App for Desktop {
                             .color(GRAY),
                     )
                     .default_open(self.phase != Phase::Idle)
-                    .show(ui, |ui| self.connection_card(ui));
-                    ui.add_space(10.0);
-
-                    ui.horizontal(|ui| {
-                        if matches!(self.phase, Phase::Busy | Phase::Starting | Phase::Stopping) {
-                            ui.spinner();
-                        }
-                        ui.label(RichText::new(&self.notice).size(13.0).color(GRAY));
+                    .show(ui, |ui| {
+                        self.connection_card(ui);
+                        ui.add_space(10.0);
+                        ui.horizontal(|ui| {
+                            if matches!(self.phase, Phase::Busy | Phase::Starting | Phase::Stopping)
+                            {
+                                ui.spinner();
+                            }
+                            ui.label(RichText::new(&self.notice).size(13.0).color(GRAY));
+                        });
                     });
                 });
             });
@@ -268,6 +275,54 @@ impl Desktop {
                 });
             });
     }
+}
+
+impl Desktop {
+    fn take_screenshot(&mut self, context: &egui::Context) {
+        let Some((path, started, requested)) = &mut self.screenshot else {
+            return;
+        };
+        let image = context.input(|input| {
+            input.events.iter().find_map(|event| match event {
+                egui::Event::Screenshot { image, .. } => Some(image.clone()),
+                _ => None,
+            })
+        });
+        if let Some(image) = image {
+            let _ = std::fs::write(&*path, bmp(&image));
+            self.screenshot = None;
+        } else if !*requested && started.elapsed() > std::time::Duration::from_secs(4) {
+            *requested = true;
+            context.send_viewport_cmd(egui::ViewportCommand::Screenshot(Default::default()));
+        } else {
+            context.request_repaint_after(std::time::Duration::from_millis(200));
+        }
+    }
+}
+
+/// A 24-bit BMP, which every image tool opens, without an image library.
+fn bmp(image: &egui::ColorImage) -> Vec<u8> {
+    let [width, height] = image.size;
+    let row = (width * 3).div_ceil(4) * 4;
+    let size = 54 + row * height;
+    let mut out = Vec::with_capacity(size);
+    out.extend_from_slice(b"BM");
+    for value in [size as u32, 0, 54, 40, width as u32, height as u32] {
+        out.extend_from_slice(&value.to_le_bytes());
+    }
+    out.extend_from_slice(&1u16.to_le_bytes());
+    out.extend_from_slice(&24u16.to_le_bytes());
+    for value in [0u32, (row * height) as u32, 2835, 2835, 0, 0] {
+        out.extend_from_slice(&value.to_le_bytes());
+    }
+    for y in (0..height).rev() {
+        let start = out.len();
+        for pixel in &image.pixels[y * width..(y + 1) * width] {
+            out.extend_from_slice(&[pixel.b(), pixel.g(), pixel.r()]);
+        }
+        out.resize(start + row, 0);
+    }
+    out
 }
 
 /// The NFS server shipped inside the app bundle, next to this executable.

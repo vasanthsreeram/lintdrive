@@ -467,6 +467,16 @@ impl Worker {
                 plan::changed(self.saved.folders[index].files.get(relative), *file)
             })
             .collect();
+        let (changes, unnamable): (Vec<_>, Vec<_>) = changes
+            .into_iter()
+            .partition(|(relative, _)| crate::valid_path(relative));
+        for (relative, file) in unnamable {
+            if let Some(file) = file {
+                let reason = "The drive cannot use this name (it has a control character, or the path is too long).";
+                self.refused
+                    .insert((local.to_owned(), relative), (file, reason.to_owned()));
+            }
+        }
         if changes.is_empty() {
             self.last_synced.insert(local.to_owned(), SystemTime::now());
             return;
@@ -712,11 +722,12 @@ fn walk(root: &Path, start: &Path, found: &mut Vec<(String, Option<LocalFile>)>)
             let Some(relative) = relative(root, &path) else {
                 continue;
             };
-            if is_excluded(&relative) || !crate::valid_path(&relative) {
+            if is_excluded(&relative) {
                 continue;
             }
             match entry.file_type() {
-                Ok(kind) if kind.is_dir() => pending.push(path),
+                // A file the drive cannot name is reported; a folder is skipped.
+                Ok(kind) if kind.is_dir() && crate::valid_path(&relative) => pending.push(path),
                 Ok(kind) if kind.is_file() => {
                     if let Some(file) = stat(&path) {
                         found.push((relative, Some(file)));
