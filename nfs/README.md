@@ -13,7 +13,7 @@ prototype that chained JuiceFS's S3 gateway and `rclone serve nfs`.
 nfs/build.sh                       # Go 1.25+ and a C compiler; writes nfs/lintdrive-juicefs
 nfs/lintdrive-juicefs nfs META-URL 127.0.0.1:19003 --cache-dir ~/.cache/lintdrive
 mkdir -p ~/LintDrive
-mount_nfs -o port=19003,mountport=19003,tcp,vers=3,nolocks,locallocks,actimeo=1 127.0.0.1:/ ~/LintDrive
+mount_nfs -o port=19003,mountport=19003,tcp,vers=3,nolocks,locallocks,actimeo=1,rsize=1048576,wsize=1048576 127.0.0.1:/ ~/LintDrive
 ```
 
 The server has no authentication. It must listen on `127.0.0.1` only.
@@ -26,18 +26,37 @@ The command sets up the volume the way `juicefs webdav` and `juicefs gateway`
 do and serves it with [go-nfs](https://github.com/willscott/go-nfs) 0.0.4, the
 NFS library `rclone serve nfs` also uses.
 
-go-nfs opens and closes the file for every READ and WRITE call. Against
-JuiceFS that would flush and upload a separate object for every WRITE call,
-since macOS sends tens of KiB at a time. The adapter handles writes this way:
+`build.sh` also patches its copy of go-nfs in three ways:
 
-- **Writes.** Writes to a file share one open handle. JuiceFS uploads each
-  full 4 MiB block as it fills; the rest is flushed when the file has been idle
-  for `--write-flush-delay` (default 1 s), before anything else touches the
-  file (a read, rename, removal, truncation or attribute change), and when the
-  server receives SIGTERM, SIGINT or SIGHUP. Writes are acknowledged before
-  that flush, so if the server process is killed outright, up to the last
-  second of writes to a file can be lost. `--write-flush-delay=0` flushes every
-  WRITE call.
+- **Durable fsync.** go-nfs answered every WRITE as already stored
+  (`FILE_SYNC`) and ignored COMMIT, while the adapter still held the data in
+  memory, so `fsync()` and `close()` returned before anything was stored and a
+  killed server lost them. WRITE now answers `UNSTABLE` and COMMIT, which macOS
+  sends for `fsync()` and `close()`, flushes the file. A file that was fsynced
+  or closed survives `kill -9` of the server.
+- **Concurrent requests.** macOS sends all of a mount's requests over one TCP
+  connection and go-nfs answered them one at a time, so one slow call held up
+  every other file operation on the mount. Up to 64 requests per connection
+  now run at once.
+- **Fewer metadata calls.** A CREATE uses the requested mode rather than 0666
+  and a CHMOD after, and its size-0 attribute no longer truncates the new file.
+
+go-nfs opens and closes the file for every READ and WRITE call. Against
+JuiceFS that would flush and upload a separate object for every WRITE call.
+The adapter handles writes this way:
+
+- **Writes.** Writes to a file share one open handle, which a newly created
+  file starts with. JuiceFS uploads each full 4 MiB block as it fills; the
+  rest is flushed on COMMIT, when the file has been idle for
+  `--write-flush-delay` (default 1 s), before anything else touches the file
+  (a read, rename, removal, truncation or attribute change), and when the
+  server receives SIGTERM, SIGINT or SIGHUP. Data written without a later
+  `fsync()` or `close()` can be lost if the server is killed outright, as on a
+  local disk. Stats of a file with buffered writes are answered from its open
+  handle, without a metadata lookup.
+- **Lookups.** The command's file entry cache defaults to 1 s, like the
+  directory and attribute caches. With metadata in a remote database, every
+  uncached name lookup is a network round trip.
 - **Reads.** Each READ call opens the file again. Reusing read handles was
   tried and dropped: it saved nothing once each reuse checked that the file had
   not been replaced, and without that check macOS kept an old copy of a file
@@ -46,7 +65,9 @@ since macOS sends tens of KiB at a time. The adapter handles writes this way:
   flushed, so its size never shrinks while it is being written.
 - **File IDs.** NFS file IDs are JuiceFS inode numbers.
 
-Mount with `actimeo=1`. macOS's default attribute cache shows another
+Mount with `rsize=1048576,wsize=1048576`; macOS otherwise reads and writes
+32 KiB per call, and each call costs at least one metadata round trip. Mount
+with `actimeo=1`. macOS's default attribute cache shows another
 device's changes after about 5 s; `actimeo=1` brings that to about 1 s
 without slowing warm reads, and `actimeo=0` makes warm reads about 40 times
 slower.
@@ -83,6 +104,11 @@ the median of 3 fresh starts of the server and mount.
 - The rclone chain's visibility figures are from an earlier run on the same
   day. Every copy and write above was read back and compared.
 - `bench/compare.py` produces this table.
+- These figures predate durable fsync. The 259 ms write and the copy times
+  returned before the data was stored; with SQLite and a local object store
+  that gap was small. Measurements against remote Postgres metadata and a
+  remote object store, with durable fsync, are in
+  [the storage benchmark](../docs/storage-benchmark.md).
 
 ## Safety checks
 
@@ -95,8 +121,8 @@ SIGTERM both read back identical after a restart.
 
 ## What is not done
 
-- Tested on macOS 15.5 against local storage only. Behaviour against R2 and
-  Postgres on HQC1 has not been measured.
+- Measured against Postgres on HQC1 and an S3 object store on HQC1, not yet
+  against R2 (see the storage benchmark).
 - The desktop app does not start the server or mount the drive yet.
 - There is no NFS locking (`nolocks,locallocks`): locks are per computer.
 - Hard links, special files and extended attributes are not supported.

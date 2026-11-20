@@ -85,6 +85,20 @@ func (b *jfsBilly) info(st *fs.FileStat, p, name string) os.FileInfo {
 	return fileInfo{st, name, size}
 }
 
+// pendingInfo answers a stat of a file with buffered writes from its open
+// handle. go-nfs stats the file before and after every WRITE call, and a
+// metadata lookup for each would cost a round trip to a remote database.
+func (b *jfsBilly) pendingInfo(p string) (os.FileInfo, bool) {
+	if b.writers == nil {
+		return nil, false
+	}
+	st, ok := b.writers.stat(p)
+	if !ok {
+		return nil, false
+	}
+	return fileInfo{st, path.Base(p), st.Size()}, true
+}
+
 // settle flushes and closes the buffered writers for p and everything below
 // it, before an operation that must see the stored state or changes it.
 func (b *jfsBilly) settle(p string) error {
@@ -117,6 +131,11 @@ func (b *jfsBilly) OpenFile(name string, flag int, perm os.FileMode) (billy.File
 	if flag&os.O_CREATE != 0 {
 		f, e := b.fs.Create(b.ctx, p, uint16(perm.Perm()), 0)
 		if e == 0 {
+			if b.writers != nil {
+				// Keep the new file's handle for the WRITE calls that follow,
+				// so they and the stats around them skip a metadata lookup.
+				return b.writers.adopt(p, f), nil
+			}
 			return &jfsFile{f: f, ctx: b.ctx, name: p}, nil
 		}
 		if e != syscall.EEXIST || flag&os.O_EXCL != 0 {
@@ -149,8 +168,18 @@ func (b *jfsBilly) OpenFile(name string, flag int, perm os.FileMode) (billy.File
 	return jf, nil
 }
 
+// BuffersWrites and Commit are used by the patched go-nfs (see build.sh):
+// WRITE replies are UNSTABLE while writes are buffered, and COMMIT, which the
+// client sends for fsync() and close(), flushes the file to storage.
+func (b *jfsBilly) BuffersWrites() bool { return b.writers != nil }
+
+func (b *jfsBilly) Commit(name string) error { return b.settle(clean(name)) }
+
 func (b *jfsBilly) Stat(name string) (os.FileInfo, error) {
 	p := clean(name)
+	if fi, ok := b.pendingInfo(p); ok {
+		return fi, nil
+	}
 	st, e := b.fs.Stat(b.ctx, p)
 	if e != 0 {
 		return nil, e
@@ -160,6 +189,9 @@ func (b *jfsBilly) Stat(name string) (os.FileInfo, error) {
 
 func (b *jfsBilly) Lstat(name string) (os.FileInfo, error) {
 	p := clean(name)
+	if fi, ok := b.pendingInfo(p); ok {
+		return fi, nil
+	}
 	st, e := b.fs.Lstat(b.ctx, p)
 	if e != 0 {
 		return nil, e
@@ -421,11 +453,38 @@ func (w *writeHandles) get(jfs *fs.FileSystem, p string) (billy.File, error) {
 	return &jfsFile{f: f, ctx: w.ctx, name: p, release: func() { w.release(h) }}, nil
 }
 
+// adopt pools a handle the caller already opened for writing, such as a
+// newly created file, replacing any idle handle for the same path.
+func (w *writeHandles) adopt(p string, f *fs.File) billy.File {
+	stale := w.take(func(k string, _ *pooled) bool { return k == p })
+	if err := w.closeAll(stale); err != nil {
+		logger.Errorf("flush %s: %s", p, err)
+	}
+	h := &pooled{f: f, refs: 1, used: time.Now()}
+	w.mu.Lock()
+	w.m[p] = h
+	w.mu.Unlock()
+	return &jfsFile{f: f, ctx: w.ctx, name: p, release: func() { w.release(h) }}
+}
+
 func (w *writeHandles) release(h *pooled) {
 	w.mu.Lock()
 	h.refs--
 	h.used = time.Now()
 	w.mu.Unlock()
+}
+
+// stat is the open handle's view of a file with buffered writes.
+func (w *writeHandles) stat(p string) (*fs.FileStat, bool) {
+	w.mu.Lock()
+	h, ok := w.m[p]
+	w.mu.Unlock()
+	if !ok || h.dead {
+		return nil, false
+	}
+	info, _ := h.f.Stat()
+	st, ok := info.(*fs.FileStat)
+	return st, ok
 }
 
 // pendingLength is the length a file with buffered writes will have.
