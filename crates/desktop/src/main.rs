@@ -1,6 +1,7 @@
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
 mod drive;
+mod folders;
 
 use std::path::PathBuf;
 use std::sync::mpsc::{Receiver, Sender};
@@ -9,15 +10,15 @@ use drive::{Action, Phase, Update};
 use eframe::egui::{self, Color32, RichText, Stroke};
 use lintdrive_core::MountCache;
 
-const INK: Color32 = Color32::from_rgb(23, 23, 24);
-const GRAY: Color32 = Color32::from_rgb(91, 91, 97);
-const LINE: Color32 = Color32::from_rgb(220, 220, 225);
+pub(crate) const INK: Color32 = Color32::from_rgb(23, 23, 24);
+pub(crate) const GRAY: Color32 = Color32::from_rgb(91, 91, 97);
+pub(crate) const LINE: Color32 = Color32::from_rgb(220, 220, 225);
 
 fn main() -> eframe::Result {
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
-            .with_inner_size([550.0, 450.0])
-            .with_min_inner_size([420.0, 380.0]),
+            .with_inner_size([620.0, 600.0])
+            .with_min_inner_size([460.0, 420.0]),
         ..Default::default()
     };
     eframe::run_native(
@@ -28,6 +29,7 @@ fn main() -> eframe::Result {
 }
 
 struct Desktop {
+    folders: folders::Folders,
     actions: Sender<Action>,
     updates: Receiver<Update>,
     phase: Phase,
@@ -48,6 +50,7 @@ impl Desktop {
         let binary = std::env::var_os("LINTDRIVE_JUICEFS_BIN")
             .filter(|path| !path.is_empty())
             .map(PathBuf::from)
+            .or_else(bundled_juicefs)
             .unwrap_or_else(|| PathBuf::from("juicefs"));
         let metadata_endpoint = std::env::var("LINTDRIVE_METADATA_ENDPOINT")
             .ok()
@@ -66,6 +69,7 @@ impl Desktop {
         });
 
         Self {
+            folders: folders::Folders::new(context),
             actions,
             updates,
             phase: Phase::Idle,
@@ -127,10 +131,19 @@ impl eframe::App for Desktop {
             .show(context, |ui| {
                 egui::ScrollArea::vertical().show(ui, |ui| {
                     ui.heading(RichText::new("LintDrive").size(32.0).strong());
-                    ui.add_space(25.0);
+                    ui.add_space(20.0);
 
-                    self.connection_card(ui);
+                    self.folders.show(ui);
                     ui.add_space(18.0);
+
+                    egui::CollapsingHeader::new(
+                        RichText::new("Mount a volume you host")
+                            .size(14.0)
+                            .color(GRAY),
+                    )
+                    .default_open(self.phase != Phase::Idle)
+                    .show(ui, |ui| self.connection_card(ui));
+                    ui.add_space(10.0);
 
                     ui.horizontal(|ui| {
                         if matches!(self.phase, Phase::Busy | Phase::Starting | Phase::Stopping) {
@@ -257,7 +270,18 @@ impl Desktop {
     }
 }
 
-fn primary_button(label: &str) -> egui::Button<'_> {
+/// The NFS server shipped inside the app bundle, next to this executable.
+fn bundled_juicefs() -> Option<PathBuf> {
+    let name = if cfg!(windows) {
+        "lintdrive-juicefs.exe"
+    } else {
+        "lintdrive-juicefs"
+    };
+    let path = std::env::current_exe().ok()?.parent()?.join(name);
+    path.is_file().then_some(path)
+}
+
+pub(crate) fn primary_button(label: &str) -> egui::Button<'_> {
     egui::Button::new(RichText::new(label).color(Color32::WHITE).strong())
         .fill(INK)
         .corner_radius(7)

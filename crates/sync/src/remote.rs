@@ -217,6 +217,21 @@ impl Remote {
         url
     }
 
+    /// Ends this computer's session on the portal.
+    pub fn disconnect(&self) -> Result<()> {
+        self.http
+            .post(
+                self.origin
+                    .join("/api/device/disconnect")
+                    .expect("fixed path"),
+            )
+            .timeout(Duration::from_secs(8))
+            .bearer_auth(&self.token)
+            .send()
+            .map_err(network)?;
+        Ok(())
+    }
+
     /// Every file under a drive folder, by full path, with its size.
     pub fn list(&self, folder: &str) -> Result<HashMap<String, u64>> {
         let prefix = format!("{folder}/");
