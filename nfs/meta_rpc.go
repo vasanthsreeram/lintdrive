@@ -16,6 +16,7 @@
 package meta
 
 import (
+	"bytes"
 	"context"
 	"encoding/gob"
 	"errors"
@@ -24,6 +25,7 @@ import (
 	"net"
 	"net/rpc"
 	"os"
+	"sort"
 	"sync"
 	"sync/atomic"
 	"syscall"
@@ -108,9 +110,6 @@ type RPCResp struct {
 	Ino, Ino2 Ino
 	Attr      Attr
 	Attr2     Attr
-	// attributes of the parent directories after a change to their entries
-	Parent1, Parent2 Ino
-	PAttr1, PAttr2   Attr
 	// a missed lookup's directory listing with attributes, when Listed
 	// (see rpcCache.dirs)
 	Listed  bool
@@ -208,6 +207,10 @@ func (m *rpcMeta) ctx(ctx Context, withOpen bool) rpcCtx {
 // call sends one request. A broken connection is redialed and the request
 // sent once more only when it never reached the server.
 func (m *rpcMeta) call(req *RPCReq) (*RPCResp, error) {
+	if rpcTrace {
+		t0 := time.Now()
+		defer func() { logger.Infof("rpc call %s ino=%d name=%q %s", req.Op, req.Ino, req.Name, time.Since(t0)) }()
+	}
 	var resp RPCResp
 	m.clientMu.Lock()
 	c := m.client
@@ -495,7 +498,6 @@ func (m *rpcMeta) doMknod(ctx Context, parent Ino, name string, _type uint8, mod
 		if st == 0 {
 			m.cache.putEntry(parent, name, r.Ino, &r.Attr)
 		}
-		m.cache.putParents(r)
 	}
 	m.cache.changed(parent, name, st, true)
 	return st
@@ -511,7 +513,6 @@ func (m *rpcMeta) doLink(ctx Context, inode, parent Ino, name string, attr *Attr
 		if attr != nil {
 			*attr = r.Attr
 		}
-		m.cache.putParents(r)
 	}
 	m.cache.changed(parent, name, st, true)
 	return st
@@ -537,7 +538,6 @@ func (m *rpcMeta) doUnlink(ctx Context, parent Ino, name string, attr *Attr, ski
 		if st == 0 {
 			m.cache.putMissing(parent, name)
 		}
-		m.cache.putParents(r)
 	}
 	m.cache.changed(parent, name, st, false)
 	return st
@@ -563,7 +563,6 @@ func (m *rpcMeta) doRmdir(ctx Context, parent Ino, name string, inode *Ino, attr
 		if st == 0 {
 			m.cache.putMissing(parent, name)
 		}
-		m.cache.putParents(r)
 	}
 	m.cache.changed(parent, name, st, false)
 	return st
@@ -593,6 +592,14 @@ func (m *rpcMeta) doReadlink(ctx Context, inode Ino, noatime bool) (int64, []byt
 }
 
 func (m *rpcMeta) doReaddir(ctx Context, inode Ino, plus uint8, entries *[]*Entry, limit int) syscall.Errno {
+	if limit < 0 {
+		if cached, ok := m.cache.listing(inode); ok {
+			*entries = append(*entries, cached...)
+			return 0
+		}
+		plus = 1 // fetch attributes too, to keep the listing
+	}
+	gen := m.cache.generation()
 	r, st := m.callErrno(&RPCReq{Op: "doReaddir", Ctx: m.ctx(ctx, false), Ino: inode, U8: plus, Int: limit})
 	if st == 0 {
 		*entries = append(*entries, r.Entries...)
@@ -600,6 +607,9 @@ func (m *rpcMeta) doReaddir(ctx Context, inode Ino, plus uint8, entries *[]*Entr
 			for _, e := range r.Entries {
 				m.of.Update(e.Inode, e.Attr)
 			}
+		}
+		if limit < 0 && len(r.Entries) <= rpcListMax {
+			m.cache.putListing(inode, r.Entries, gen)
 		}
 	}
 	return st
@@ -635,7 +645,6 @@ func (m *rpcMeta) doRename(ctx Context, parentSrc Ino, nameSrc string, parentDst
 			m.cache.putMissing(parentSrc, nameSrc)
 			m.cache.putEntry(parentDst, nameDst, r.Ino, &r.Attr)
 		}
-		m.cache.putParents(r)
 	}
 	if flags&RenameExchange != 0 {
 		m.cache.changed(parentSrc, nameSrc, st, true)
@@ -1110,11 +1119,14 @@ func (s *RPCServer) Do(q *RPCReq, r *RPCResp) error {
 		st = m.doLink(ctx, q.Ino, q.Ino2, q.Name, attr)
 		setAttr()
 	case "doUnlink":
-		// the engine does not report the inode it removed; look it up in the
-		// same request so the client can drop its cached attributes
-		var ino Ino
-		if m.doLookup(ctx, q.Ino, q.Name, &ino, nil) == 0 {
-			r.Ino = ino
+		// the engine does not report the inode it removed; when the client
+		// has files open, look it up in the same request so the client can
+		// drop that file's cached attributes
+		if len(q.Ctx.Open) > 0 {
+			var ino Ino
+			if m.doLookup(ctx, q.Ino, q.Name, &ino, nil) == 0 {
+				r.Ino = ino
+			}
 		}
 		st = m.doUnlink(ctx, q.Ino, q.Name, attr, q.Bool)
 		setAttr()
@@ -1228,14 +1240,6 @@ func (s *RPCServer) Do(q *RPCReq, r *RPCResp) error {
 	default:
 		return fmt.Errorf("unknown metadata operation %q", q.Op)
 	}
-	switch q.Op {
-	case "doMknod", "doUnlink", "doRmdir":
-		s.parentAttrs(ctx, r, q.Ino, 0)
-	case "doLink":
-		s.parentAttrs(ctx, r, q.Ino2, 0)
-	case "doRename":
-		s.parentAttrs(ctx, r, q.Ino, q.Ino2)
-	}
 	r.Errno = uint32(st) | r.Errno
 	return nil
 }
@@ -1248,17 +1252,6 @@ func (s *RPCServer) list(ctx Context, dir Ino) ([]*Entry, bool) {
 		return nil, false
 	}
 	return entries, true
-}
-
-// parentAttrs adds the directories' new attributes to the reply, so the
-// client does not have to ask for them again.
-func (s *RPCServer) parentAttrs(ctx Context, r *RPCResp, p1, p2 Ino) {
-	if s.m.doGetAttr(ctx, p1, &r.PAttr1) == 0 {
-		r.Parent1 = p1
-	}
-	if p2 != 0 && p2 != p1 && s.m.doGetAttr(ctx, p2, &r.PAttr2) == 0 {
-		r.Parent2 = p2
-	}
 }
 
 // newSession records a client's session under the id the client chose. It
@@ -1375,6 +1368,32 @@ func (c *rpcCache) putListing(dir Ino, entries []*Entry, gen uint64) {
 	c.prune(now)
 }
 
+// listing returns a fresh listing of dir with attributes, sorted by name.
+func (c *rpcCache) listing(dir Ino) ([]*Entry, bool) {
+	now := time.Now()
+	c.Lock()
+	defer c.Unlock()
+	d, ok := c.dirs[dir]
+	if !ok || now.After(d.exp) {
+		return nil, false
+	}
+	out := make([]*Entry, 0, len(d.names))
+	for name := range d.names {
+		e, ok := c.entries[rpcEntryKey{dir, name}]
+		if !ok || e.ino == 0 || now.After(e.exp) {
+			return nil, false
+		}
+		a, ok := c.attrs[e.ino]
+		if !ok || now.After(a.exp) {
+			return nil, false
+		}
+		attr := a.attr
+		out = append(out, &Entry{Inode: e.ino, Name: []byte(name), Attr: &attr})
+	}
+	sort.Slice(out, func(i, j int) bool { return bytes.Compare(out[i].Name, out[j].Name) < 0 })
+	return out, true
+}
+
 // bump records a change by this client, so a listing fetched meanwhile is
 // not kept.
 func (c *rpcCache) bump() {
@@ -1389,6 +1408,7 @@ func (c *rpcCache) changed(dir Ino, name string, st syscall.Errno, added bool) {
 	c.Lock()
 	defer c.Unlock()
 	c.changes++
+	delete(c.attrs, dir) // its mtime changed
 	d, ok := c.dirs[dir]
 	if !ok {
 		return
@@ -1524,11 +1544,3 @@ func (c *rpcCache) dropEntry(parent Ino, name string) {
 	c.Unlock()
 }
 
-func (c *rpcCache) putParents(r *RPCResp) {
-	if r.Parent1 != 0 {
-		c.putAttr(r.Parent1, &r.PAttr1)
-	}
-	if r.Parent2 != 0 {
-		c.putAttr(r.Parent2, &r.PAttr2)
-	}
-}
