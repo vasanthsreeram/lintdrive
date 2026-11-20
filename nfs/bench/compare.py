@@ -87,9 +87,9 @@ class Server:
         time.sleep(0.5)
 
 
-def lintdrive(port, ttl):
+def lintdrive(port, flush="1s"):
     return [str(T / "lintdrive-juicefs"), "nfs", "--cache-dir", str(T / f"cache-{port}"), "--open-cache=1s",
-            f"--read-handle-ttl={ttl}", "--log", str(T / f"nfs-{port}.log"), f"sqlite3://{T}/meta.db", f"127.0.0.1:{port}"]
+            f"--write-flush-delay={flush}", "--log", str(T / f"nfs-{port}.log"), f"sqlite3://{T}/meta.db", f"127.0.0.1:{port}"]
 
 
 def rclone(port):
@@ -159,15 +159,15 @@ def main():
                                env=GATEWAY_ENV, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     time.sleep(3)
     big = os.urandom(100 * 1024 * 1024)
-    setup = Server("setup", 19010, lintdrive(19010, "1s"))
+    setup = Server("setup", 19010, lintdrive(19010))
     root = setup.up()
     (root / "big.bin").write_bytes(big)
     setup.down()
 
     servers = [
         Server("rclone chain (gateway + rclone serve nfs)", 19002, rclone(19002)),
-        Server("LintDrive NFS, no handle reuse", 19004, lintdrive(19004, "0")),
-        Server("LintDrive NFS", 19003, lintdrive(19003, "1s")),
+        Server("LintDrive NFS, flush every write", 19004, lintdrive(19004, "0")),
+        Server("LintDrive NFS", 19003, lintdrive(19003)),
     ]
     results = {"Mac SSD": warm(T / "repo")}
     if FLASHDRIVE:
