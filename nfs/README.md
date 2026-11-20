@@ -72,6 +72,44 @@ device's changes after about 5 s; `actimeo=1` brings that to about 1 s
 without slowing warm reads, and `actimeo=0` makes warm reads about 40 times
 slower.
 
+## Metadata server (one request per operation)
+
+With Postgres metadata, JuiceFS sends each file operation as 16-45 separate
+SQL statements, each a network round trip from the Mac. `meta-serve` runs
+JuiceFS's own SQL engine next to the database, and the client uses the
+`ldrpc://` metadata URL, which sends each engine call (create, rename,
+unlink, write commit, lookup, ...) as one request:
+
+```sh
+# next to Postgres (HQC1)
+lintdrive-juicefs meta-serve "postgres://USER@/DB?host=/run/postgresql" 127.0.0.1:17460
+# on the Mac, through an SSH tunnel to that port
+lintdrive-juicefs nfs ldrpc://127.0.0.1:17460 127.0.0.1:19003 --no-bgjob ...
+```
+
+- The transaction runs on the server and commits before the reply, so an
+  operation still returns only once its metadata is durable.
+- The client keeps JuiceFS's client-side logic (caches, open files,
+  directory statistics). It also keeps what its own changes returned, and a
+  lookup it cannot answer fetches the whole directory with attributes in the
+  same request (up to 4096 entries), kept for 250 ms. macOS looks up several
+  missing names (such as `._name`) around each create, rename and delete;
+  those, and the next directory listing, are answered on the Mac.
+- The server keeps no client state: each request carries the client's
+  session and, for removals, the files it has open, so a file removed while
+  open keeps its data until it is closed. Restarting the server only fails
+  the requests in flight.
+- The server deletes removed files' data and runs the volume's background
+  jobs, so it needs the object store; clients mount with `--no-bgjob`.
+- There is no authentication in the protocol: listen on 127.0.0.1 and reach
+  it over an authenticated tunnel (SSH in the benchmark).
+- Not supported through the server: ACLs, quotas (not enforced), locks across
+  computers (the mount uses `nolocks,locallocks`), `copy_file_range`, and
+  admin commands (`dump`, `load`, `gc`, `fsck`): run those against the
+  database.
+- `build.sh` patches three spots in JuiceFS's SQL engine so it checks the
+  requesting client's open files and session instead of the server's own.
+
 ## Measured on a Mac mini, 20 Nov 2026
 
 All four mounts served the same JuiceFS volume (SQLite metadata, objects on
