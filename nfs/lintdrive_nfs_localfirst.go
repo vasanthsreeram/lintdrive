@@ -152,7 +152,8 @@ type localFirst struct {
 	pinned    map[string]lfPinned // directory attributes as of a listing just served
 
 	copyMu sync.Mutex
-	bgSem  chan struct{} // background listing reads (refresh, read-ahead) at once
+	bgSem  chan struct{} // background refreshes at once
+	raSem  chan struct{} // read-ahead listing reads at once
 	wake   chan struct{}
 	stop   chan struct{}
 	done   chan struct{}
@@ -172,7 +173,7 @@ func newLocalFirst(lower lfLower, dir, device string) (*localFirst, error) {
 		lower: lower, dir: dir, upper: filepath.Join(dir, "upper"), device: device,
 		known: map[string]*lfSig{}, knownAt: map[string]time.Time{}, dirty: map[string]bool{},
 		gen: map[string]uint64{}, touched: map[string]time.Time{}, sent: map[uint64]*lfSig{}, white: map[string]bool{}, opaque: map[string]bool{},
-		bgSem: make(chan struct{}, 4), listings: map[string]*lfListing{}, pinned: map[string]lfPinned{}, wake: make(chan struct{}, 1),
+		bgSem: make(chan struct{}, 4), raSem: make(chan struct{}, 8), listings: map[string]*lfListing{}, pinned: map[string]lfPinned{}, wake: make(chan struct{}, 1),
 		stop: make(chan struct{}), done: make(chan struct{}), online: true,
 	}
 	for _, d := range []string{l.upper, filepath.Join(dir, "tmp")} {
@@ -528,10 +529,10 @@ func (l *localFirst) readAhead(ents map[string]os.FileInfo, d string) {
 		}
 		n++
 		wg.Add(1)
-		l.bgSem <- struct{}{}
+		l.raSem <- struct{}{}
 		go func(child string) {
 			defer wg.Done()
-			defer func() { <-l.bgSem }()
+			defer func() { <-l.raSem }()
 			if _, err := l.fetchInto(child); err == nil {
 				l.lmu.Lock()
 				if c, ok := l.listings[child]; ok {
