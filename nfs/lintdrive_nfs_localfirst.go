@@ -17,6 +17,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"os/signal"
 	"path"
 	"path/filepath"
 	"sort"
@@ -102,6 +103,9 @@ var lfLogf = func(format string, args ...interface{}) { fmt.Fprintf(os.Stderr, f
 
 type lfListing struct {
 	ents    map[string]os.FileInfo
+	self    os.FileInfo // the directory's attributes, read just before ents
+	sum     string      // names and versions in ents
+	changed time.Time   // when this process last saw ents change
 	fetched time.Time
 	used    time.Time
 }
@@ -135,6 +139,7 @@ type localFirst struct {
 	listings  map[string]*lfListing
 	fetchFail time.Time // last time the shared volume did not answer a listing
 	rootInfo  os.FileInfo
+	pinned    map[string]lfPinned // directory attributes as of a listing just served
 
 	copyMu sync.Mutex
 	wake   chan struct{}
@@ -156,7 +161,7 @@ func newLocalFirst(lower lfLower, dir, device string) (*localFirst, error) {
 		lower: lower, dir: dir, upper: filepath.Join(dir, "upper"), device: device,
 		known: map[string]*lfSig{}, knownAt: map[string]time.Time{}, dirty: map[string]bool{},
 		gen: map[string]uint64{}, sent: map[string]*lfSig{}, white: map[string]bool{}, opaque: map[string]bool{},
-		listings: map[string]*lfListing{}, wake: make(chan struct{}, 1),
+		listings: map[string]*lfListing{}, pinned: map[string]lfPinned{}, wake: make(chan struct{}, 1),
 		stop: make(chan struct{}), done: make(chan struct{}), online: true,
 	}
 	for _, d := range []string{l.upper, filepath.Join(dir, "tmp")} {
@@ -278,6 +283,7 @@ func (l *localFirst) recordLocked(rec lfRec) (int64, error) {
 		return 0, err
 	}
 	l.queue = append(l.queue, rec)
+	l.unpin(rec.Path, rec.To)
 	select {
 	case l.wake <- struct{}{}:
 	default:
@@ -389,35 +395,43 @@ func (l *localFirst) hidden(p string) bool {
 
 // ---- the shared volume's listings, cached and refreshed in the background ----
 
-func (l *localFirst) fetch(d string) (map[string]os.FileInfo, error) {
+// fetch reads directory d's attributes, then its entries. A directory's
+// time is reported from the same fetch as its entries and is never newer
+// than them, so the Mac does not cache an old listing under a new time.
+func (l *localFirst) fetch(d string) (map[string]os.FileInfo, os.FileInfo, error) {
 	type res struct {
+		self os.FileInfo
 		ents []os.FileInfo
 		err  error
 	}
 	ch := make(chan res, 1)
 	go func() {
+		self, _ := l.lower.Lstat(d)
 		ents, err := l.lower.ReadDir(d)
-		ch <- res{ents, err}
+		ch <- res{self, ents, err}
 	}()
 	var r res
 	select {
 	case r = <-ch:
 	case <-time.After(3 * time.Second):
-		return nil, syscall.EIO // the shared volume is unreachable
+		return nil, nil, syscall.EIO // the shared volume is unreachable
 	}
 	m := map[string]os.FileInfo{}
 	if r.err != nil {
 		if errors.Is(r.err, syscall.ENOENT) || errors.Is(r.err, os.ErrNotExist) || errors.Is(r.err, syscall.ENOTDIR) {
-			return m, nil
+			return m, nil, nil
 		}
-		return nil, r.err
+		return nil, nil, r.err
 	}
 	for _, e := range r.ents {
 		if !strings.HasPrefix(e.Name(), lfUploadPrefix) {
 			m[e.Name()] = e
 		}
 	}
-	return m, nil
+	if r.self == nil || !r.self.IsDir() {
+		r.self = nil
+	}
+	return m, r.self, nil
 }
 
 // fetchRoot reads the shared volume's root attributes (refreshed every
@@ -465,8 +479,45 @@ func (l *localFirst) listing(d string) (map[string]os.FileInfo, error) {
 	return l.fetchInto(d)
 }
 
+func lfListingSum(ents map[string]os.FileInfo) string {
+	names := make([]string, 0, len(ents))
+	for n := range ents {
+		names = append(names, n)
+	}
+	sort.Strings(names)
+	var b strings.Builder
+	for _, n := range names {
+		fmt.Fprintf(&b, "%s/%v;", n, *lfSigOf(ents[n]))
+	}
+	return b.String()
+}
+
+// setListing stores a fetched listing. Caller holds l.lmu. JuiceFS skips
+// updating a directory's time when it changed less than 100 ms before
+// (--skip-dir-mtime), so a change seen here also moves the time reported.
+func (l *localFirst) setListing(d string, ents map[string]os.FileInfo, self os.FileInfo, fetched time.Time) {
+	sum := lfListingSum(ents)
+	c, ok := l.listings[d]
+	if !ok {
+		l.listings[d] = &lfListing{ents: ents, self: self, sum: sum, fetched: fetched, used: fetched}
+		return
+	}
+	if c.sum != sum {
+		c.changed = time.Now()
+	}
+	c.ents, c.self, c.sum, c.fetched = ents, self, sum, fetched
+}
+
+// lfTimeInfo reports a directory with a later time than the shared volume's.
+type lfTimeInfo struct {
+	os.FileInfo
+	mtime time.Time
+}
+
+func (i lfTimeInfo) ModTime() time.Time { return i.mtime }
+
 func (l *localFirst) fetchInto(d string) (map[string]os.FileInfo, error) {
-	ents, err := l.fetch(d)
+	ents, self, err := l.fetch(d)
 	l.lmu.Lock()
 	defer l.lmu.Unlock()
 	if err != nil {
@@ -474,8 +525,7 @@ func (l *localFirst) fetchInto(d string) (map[string]os.FileInfo, error) {
 		return nil, err
 	}
 	l.fetchFail = time.Time{}
-	now := time.Now()
-	l.listings[d] = &lfListing{ents: ents, fetched: now, used: now}
+	l.setListing(d, ents, self, time.Now())
 	return ents, nil
 }
 
@@ -499,6 +549,8 @@ func (l *localFirst) noteLower(p string, fi os.FileInfo) {
 		ents[name] = fi
 	}
 	c.ents = ents
+	c.sum = lfListingSum(ents)
+	c.changed = time.Now()
 	if fi == nil || fi.IsDir() {
 		for k := range l.listings {
 			if lfUnder(k, p) {
@@ -509,6 +561,16 @@ func (l *localFirst) noteLower(p string, fi os.FileInfo) {
 }
 
 func (l *localFirst) lowerLstat(p string) (os.FileInfo, error) {
+	l.lmu.Lock()
+	if c, ok := l.listings[p]; ok && c.self != nil {
+		fi := c.self
+		if c.changed.After(fi.ModTime()) {
+			fi = lfTimeInfo{fi, c.changed}
+		}
+		l.lmu.Unlock()
+		return fi, nil
+	}
+	l.lmu.Unlock()
 	if p == "/" {
 		l.lmu.Lock()
 		fi := l.rootInfo
@@ -548,7 +610,7 @@ func (l *localFirst) refresh() {
 	l.lmu.Unlock()
 	for _, d := range dirs {
 		start := time.Now()
-		ents, err := l.fetch(d)
+		ents, self, err := l.fetch(d)
 		if err != nil {
 			l.lmu.Lock()
 			l.fetchFail = time.Now()
@@ -558,8 +620,8 @@ func (l *localFirst) refresh() {
 		}
 		l.lmu.Lock()
 		l.fetchFail = time.Time{}
-		if c, ok := l.listings[d]; ok {
-			c.ents, c.fetched = ents, start
+		if _, ok := l.listings[d]; ok {
+			l.setListing(d, ents, self, start)
 		}
 		l.lmu.Unlock()
 		l.evictStale(d, ents, start)
@@ -644,8 +706,41 @@ func (l *localFirst) mergedDir(p string, up os.FileInfo) os.FileInfo {
 	return lfDirInfo{up.(lfInfo), lf.ModTime()}
 }
 
+// lfPinned holds a directory's attributes, read just before a listing of
+// it was served, for the attributes go-nfs reads right after. Otherwise a
+// refresh between the two could pair an old listing with a new time, and
+// macOS would keep that old listing.
+type lfPinned struct {
+	fi os.FileInfo
+	at time.Time
+}
+
+// unpin drops pinned attributes of the directories holding changed paths.
+func (l *localFirst) unpin(p, to string) {
+	l.lmu.Lock()
+	delete(l.pinned, path.Dir(p))
+	if to != "" {
+		delete(l.pinned, path.Dir(to))
+	}
+	l.lmu.Unlock()
+}
+
 func (l *localFirst) Lstat(name string) (os.FileInfo, error) {
 	p := clean(name)
+	l.lmu.Lock()
+	pin, ok := l.pinned[p]
+	if ok && time.Since(pin.at) > 200*time.Millisecond {
+		delete(l.pinned, p)
+		ok = false
+	}
+	l.lmu.Unlock()
+	if ok {
+		return pin.fi, nil
+	}
+	return l.lstat(p)
+}
+
+func (l *localFirst) lstat(p string) (os.FileInfo, error) {
 	if fi, ok := l.upperLstat(p); ok {
 		if fi.IsDir() {
 			return l.mergedDir(p, fi), nil
@@ -679,6 +774,11 @@ func (l *localFirst) Stat(name string) (os.FileInfo, error) {
 
 func (l *localFirst) ReadDir(name string) ([]os.FileInfo, error) {
 	p := clean(name)
+	if self, err := l.lstat(p); err == nil && self.IsDir() {
+		l.lmu.Lock()
+		l.pinned[p] = lfPinned{self, time.Now()}
+		l.lmu.Unlock()
+	}
 	out := map[string]os.FileInfo{}
 	upperDir := false
 	if ents, err := os.ReadDir(l.up(p)); err == nil {
@@ -701,13 +801,24 @@ func (l *localFirst) ReadDir(name string) ([]os.FileInfo, error) {
 		if err != nil && !upperDir {
 			return nil, err
 		}
+		var lowerDirs []string
 		l.mu.Lock()
 		for n, fi := range ents {
 			if _, ok := out[n]; !ok && !l.white[path.Join(p, n)] {
 				out[n] = fi
+				if fi.IsDir() {
+					lowerDirs = append(lowerDirs, n)
+				}
 			}
 		}
 		l.mu.Unlock()
+		// A subdirectory's attributes come from its own listing when that
+		// is cached, as in Lstat.
+		for _, n := range lowerDirs {
+			if self, err := l.lowerLstat(path.Join(p, n)); err == nil && self.IsDir() {
+				out[n] = self
+			}
+		}
 		if !upperDir && len(ents) == 0 {
 			if _, err := l.Lstat(p); err != nil {
 				return nil, err
@@ -1028,6 +1139,7 @@ func (l *localFirst) Remove(name string) error {
 		inLower = l.pendingFor(p)
 	}
 	if !inLower {
+		l.unpin(p, "")
 		l.mu.Unlock()
 		return nil
 	}
@@ -1253,6 +1365,24 @@ func (l *localFirst) Chtimes(name string, atime, mtime time.Time) error {
 // ---- background sync ----
 
 func (l *localFirst) start() {
+	if lfDebug {
+		go func() {
+			ch := make(chan os.Signal, 1)
+			signal.Notify(ch, syscall.SIGUSR1)
+			for range ch {
+				l.lmu.Lock()
+				for d, c := range l.listings {
+					names := make([]string, 0, len(c.ents))
+					for n := range c.ents {
+						names = append(names, n)
+					}
+					sort.Strings(names)
+					lfLogf("local-first debug: listing %s fetched %v ago, used %v ago: %v", d, time.Since(c.fetched), time.Since(c.used), names)
+				}
+				l.lmu.Unlock()
+			}
+		}()
+	}
 	go l.syncLoop()
 	every := func(fn func()) {
 		t := time.NewTicker(time.Second)
