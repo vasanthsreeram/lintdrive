@@ -22,7 +22,9 @@ type dirLower struct {
 	offline atomic.Bool
 }
 
-func (d *dirLower) p(name string) string { return filepath.Join(d.root, filepath.FromSlash(clean(name))) }
+func (d *dirLower) p(name string) string {
+	return filepath.Join(d.root, filepath.FromSlash(clean(name)))
+}
 func (d *dirLower) check() error {
 	if d.offline.Load() {
 		return syscall.EIO
@@ -116,7 +118,7 @@ func (d *dirLower) Readlink(l string) (string, error) {
 	return os.Readlink(d.p(l))
 }
 func (d *dirLower) Chroot(string) (billy.Filesystem, error) { return nil, billy.ErrNotSupported }
-func (d *dirLower) Root() string                             { return "/" }
+func (d *dirLower) Root() string                            { return "/" }
 func (d *dirLower) Chmod(n string, m os.FileMode) error {
 	if err := d.check(); err != nil {
 		return err

@@ -133,9 +133,9 @@ type localFirst struct {
 	dirty   map[string]bool // changed here since last uploaded
 	gen     map[string]uint64
 	touched map[string]time.Time // last change here, in memory only
-	sent    map[uint64]*lfSig // what this process uploaded, by shared inode; a rename keeps both
-	white   map[string]bool // deleted here; may still exist on the shared volume
-	opaque  map[string]bool // made here; the shared volume's content below is not merged
+	sent    map[uint64]*lfSig    // what this process uploaded, by shared inode; a rename keeps both
+	white   map[string]bool      // deleted here; may still exist on the shared volume
+	opaque  map[string]bool      // made here; the shared volume's content below is not merged
 	queue   []lfRec
 	seq     uint64 // last journal record written
 	applied uint64
