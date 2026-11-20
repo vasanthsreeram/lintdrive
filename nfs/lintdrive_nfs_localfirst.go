@@ -95,6 +95,10 @@ const (
 	lfUploadPrefix = ".lf-up-"
 	lfCopyUpLimit  = 64 << 20 // larger lower-only files are renamed on the shared volume directly
 	lfListingTTL   = 30 * time.Second
+	// A listing taking longer than this counts as the shared volume being
+	// unreachable. Far clients need several round trips per listing
+	// (about 1.5 s at 200 ms), so it is generous.
+	lfFetchTimeout = 10 * time.Second
 )
 
 var lfDebug = os.Getenv("LINTDRIVE_LF_DEBUG") != ""
@@ -414,7 +418,7 @@ func (l *localFirst) fetch(d string) (map[string]os.FileInfo, os.FileInfo, error
 	var r res
 	select {
 	case r = <-ch:
-	case <-time.After(3 * time.Second):
+	case <-time.After(lfFetchTimeout):
 		return nil, nil, syscall.EIO // the shared volume is unreachable
 	}
 	m := map[string]os.FileInfo{}
@@ -455,7 +459,7 @@ func (l *localFirst) fetchRoot() (os.FileInfo, error) {
 		l.rootInfo = fi
 		l.lmu.Unlock()
 		return fi, nil
-	case <-time.After(3 * time.Second):
+	case <-time.After(lfFetchTimeout):
 		return nil, syscall.EIO
 	}
 }
@@ -654,24 +658,33 @@ func (l *localFirst) refresh() {
 		dirs = append(dirs, d)
 	}
 	l.lmu.Unlock()
+	sem := make(chan struct{}, 8)
+	var wg sync.WaitGroup
 	for _, d := range dirs {
-		start := time.Now()
-		ents, self, err := l.fetch(d)
-		if err != nil {
+		wg.Add(1)
+		sem <- struct{}{}
+		go func(d string) {
+			defer wg.Done()
+			defer func() { <-sem }()
+			start := time.Now()
+			ents, self, err := l.fetch(d)
+			if err != nil {
+				l.lmu.Lock()
+				l.fetchFail = time.Now()
+				l.lmu.Unlock()
+				l.setOnline(false, err)
+				return
+			}
 			l.lmu.Lock()
-			l.fetchFail = time.Now()
+			l.fetchFail = time.Time{}
+			if _, ok := l.listings[d]; ok {
+				l.setListing(d, ents, self, start)
+			}
 			l.lmu.Unlock()
-			l.setOnline(false, err)
-			return
-		}
-		l.lmu.Lock()
-		l.fetchFail = time.Time{}
-		if _, ok := l.listings[d]; ok {
-			l.setListing(d, ents, self, start)
-		}
-		l.lmu.Unlock()
-		l.evictStale(d, ents, start)
+			l.evictStale(d, ents, start)
+		}(d)
 	}
+	wg.Wait()
 }
 
 func (l *localFirst) evictStale(d string, ents map[string]os.FileInfo, fetched time.Time) {
@@ -1740,9 +1753,8 @@ func (l *localFirst) applyMkdir(r lfRec) error {
 	l.noteLower(r.Path, fi)
 	// Cache its listing now, while online, so later lookups and deletes in
 	// it need no round trip (and work offline).
-	if _, err := l.fetchInto(r.Path); err != nil {
-		return err
-	}
+	// Best effort: a slow listing must not hold up the uploads.
+	_, _ = l.fetchInto(r.Path)
 	l.mu.Lock()
 	// The shared directory now exists; merge what other devices add to it.
 	delete(l.opaque, r.Path)
