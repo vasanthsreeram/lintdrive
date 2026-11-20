@@ -24,3 +24,16 @@ CREATE INDEX IF NOT EXISTS lintdrive_objects_cleanup
 -- multipart upload_id is recorded once the bucket has accepted the upload.
 ALTER TABLE lintdrive_objects ADD COLUMN IF NOT EXISTS upload_id text;
 ALTER TABLE lintdrive_objects ADD COLUMN IF NOT EXISTS part_bytes bigint CHECK (part_bytes > 0);
+
+-- When a file last became ready. Rows that predate this column read as the
+-- time the column was added.
+ALTER TABLE lintdrive_objects ADD COLUMN IF NOT EXISTS updated_at timestamptz NOT NULL DEFAULT now();
+
+-- A file's name is its path in the drive, with folders separated by '/'. A
+-- folder exists while a file lives under it; this table keeps folders that
+-- someone created empty or emptied, so they stay visible.
+CREATE TABLE IF NOT EXISTS lintdrive_folders (
+    account_id text NOT NULL REFERENCES lintdrive_accounts(id),
+    path text NOT NULL,
+    PRIMARY KEY (account_id, path)
+);
