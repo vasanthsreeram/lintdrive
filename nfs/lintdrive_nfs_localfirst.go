@@ -106,6 +106,7 @@ type lfListing struct {
 	self    os.FileInfo // the directory's attributes, read just before ents
 	sum     string      // names and versions in ents
 	changed time.Time   // when this process last saw ents change
+	ahead   bool        // read ahead of use; its subdirectories not yet read ahead
 	fetched time.Time
 	used    time.Time
 }
@@ -466,7 +467,12 @@ func (l *localFirst) listing(d string) (map[string]os.FileInfo, error) {
 	if ok {
 		c.used = time.Now()
 		ents := c.ents
+		expand := c.ahead
+		c.ahead = false
 		l.lmu.Unlock()
+		if expand {
+			go l.readAhead(ents, d)
+		}
 		return ents, nil
 	}
 	// While the shared volume is not answering, fail at once instead of
@@ -476,7 +482,47 @@ func (l *localFirst) listing(d string) (map[string]os.FileInfo, error) {
 	if failing {
 		return nil, syscall.EIO
 	}
-	return l.fetchInto(d)
+	ents, err := l.fetchInto(d)
+	if err == nil {
+		go l.readAhead(ents, d)
+	}
+	return ents, err
+}
+
+// readAhead fetches the listings of d's subdirectories in parallel, as a
+// walk of the tree will want them next. A subdirectory's own
+// subdirectories are read ahead when it is first used.
+func (l *localFirst) readAhead(ents map[string]os.FileInfo, d string) {
+	sem := make(chan struct{}, 8)
+	var wg sync.WaitGroup
+	n := 0
+	for name, fi := range ents {
+		if !fi.IsDir() || n >= 64 {
+			continue
+		}
+		child := path.Join(d, name)
+		l.lmu.Lock()
+		_, cached := l.listings[child]
+		l.lmu.Unlock()
+		if cached {
+			continue
+		}
+		n++
+		wg.Add(1)
+		sem <- struct{}{}
+		go func(child string) {
+			defer wg.Done()
+			defer func() { <-sem }()
+			if _, err := l.fetchInto(child); err == nil {
+				l.lmu.Lock()
+				if c, ok := l.listings[child]; ok {
+					c.ahead = true
+				}
+				l.lmu.Unlock()
+			}
+		}(child)
+	}
+	wg.Wait()
 }
 
 func lfListingSum(ents map[string]os.FileInfo) string {
