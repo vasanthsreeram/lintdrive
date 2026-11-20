@@ -216,7 +216,7 @@ def offline_and_conflict(a, b, proxy, run):
     read_back = (A / "plan.md").read_bytes() == b"mine" and (A / "offline-dir" / "b").read_bytes() == b"a"
     listing = sorted(os.listdir(A))
     offline_s = time.time() - t0
-    time.sleep(2)
+    time.sleep(4)
     st = a.status()
     check("offline: writes, renames, deletes and reads go on", read_back and offline_s < 2,
           f"{offline_s * 1000:.0f} ms for 8 operations; listing {listing}")

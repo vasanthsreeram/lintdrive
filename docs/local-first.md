@@ -37,8 +37,8 @@ go-nfs serves instead of `jfsBilly`. It is an overlay, like Linux overlayfs:
   every 5 s, at most 4 at a time (read-ahead, below, at most 8); a listing not re-read for 10 s is read
   again when used. Another device's changes show within about 1 to 2 s in a
   directory in use, as with the 1 s caches of the default mode. Fetching a
-  listing also reads its subdirectories' listings ahead, so a first walk of a
-  shared tree costs about one round trip per level instead of per directory.
+  listing also reads the listings below it ahead (up to 256 directories, 8 at a
+  time), so a first walk of a shared tree finds most listings already here.
 - **Merged view**: upper wins; a name deleted here is hidden by a whiteout
   until the delete reaches the shared volume; a directory made here hides
   whatever the shared volume has under that name until its creation is
@@ -165,7 +165,9 @@ volume. On reconnect the queue uploads in order.
 
 `pending` is the number of journal records not yet on the shared volume (the
 "N changes not yet uploaded" line); `oldest_pending_seconds` is the age of the
-oldest one.
+oldest one. `online` is false when the last upload or listing failed, or when the
+shared volume has not answered for 3 s (a metadata server that stops
+answering leaves calls waiting rather than failing).
 
 ## Disk cost
 

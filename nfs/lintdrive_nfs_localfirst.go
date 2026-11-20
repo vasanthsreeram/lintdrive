@@ -23,6 +23,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -159,6 +160,7 @@ type localFirst struct {
 	done   chan struct{}
 
 	stMu      sync.Mutex
+	contact   time.Time // last answer from the shared volume
 	online    bool
 	lastErr   string
 	conflicts int
@@ -465,6 +467,9 @@ func (l *localFirst) fetchRoot() (os.FileInfo, error) {
 		l.lmu.Lock()
 		l.rootInfo = fi
 		l.lmu.Unlock()
+		l.stMu.Lock()
+		l.contact = time.Now()
+		l.stMu.Unlock()
 		return fi, nil
 	case <-time.After(lfFetchTimeout):
 		return nil, syscall.EIO
@@ -510,38 +515,44 @@ func (l *localFirst) listing(d string) (map[string]os.FileInfo, error) {
 	return ents, err
 }
 
-// readAhead fetches the listings of d's subdirectories in parallel, as a
-// walk of the tree will want them next. A subdirectory's own
-// subdirectories are read ahead when it is first used.
+// readAhead fetches the listings below d (up to 256 directories, 8 at a
+// time), as a walk of the tree will want them next. A read-ahead listing,
+// when first used, starts the same below itself.
 func (l *localFirst) readAhead(ents map[string]os.FileInfo, d string) {
+	budget := int32(256)
 	var wg sync.WaitGroup
-	n := 0
-	for name, fi := range ents {
-		if !fi.IsDir() || n >= 64 {
-			continue
-		}
-		child := path.Join(d, name)
-		l.lmu.Lock()
-		_, cached := l.listings[child]
-		l.lmu.Unlock()
-		if cached {
-			continue
-		}
-		n++
-		wg.Add(1)
-		l.raSem <- struct{}{}
-		go func(child string) {
-			defer wg.Done()
-			defer func() { <-l.raSem }()
-			if _, err := l.fetchInto(child); err == nil {
+	var visit func(ents map[string]os.FileInfo, d string)
+	visit = func(ents map[string]os.FileInfo, d string) {
+		for name, fi := range ents {
+			if !fi.IsDir() {
+				continue
+			}
+			child := path.Join(d, name)
+			l.lmu.Lock()
+			_, cached := l.listings[child]
+			l.lmu.Unlock()
+			if cached || atomic.AddInt32(&budget, -1) < 0 {
+				continue
+			}
+			wg.Add(1)
+			go func(child string) {
+				defer wg.Done()
+				l.raSem <- struct{}{}
+				ents, err := l.fetchInto(child)
+				<-l.raSem
+				if err != nil {
+					return
+				}
 				l.lmu.Lock()
 				if c, ok := l.listings[child]; ok {
 					c.ahead = true
 				}
 				l.lmu.Unlock()
-			}
-		}(child)
+				visit(ents, child)
+			}(child)
+		}
 	}
+	visit(ents, d)
 	wg.Wait()
 }
 
@@ -1506,6 +1517,9 @@ func (l *localFirst) close() {
 func (l *localFirst) setOnline(on bool, err error) {
 	l.stMu.Lock()
 	defer l.stMu.Unlock()
+	if on {
+		l.contact = time.Now()
+	}
 	if on && !l.online {
 		lfLogf("local-first: shared volume reachable again")
 	}
@@ -1539,7 +1553,9 @@ func (l *localFirst) status() lfStatus {
 	}
 	l.mu.Unlock()
 	l.stMu.Lock()
-	s.Online, s.LastError, s.Conflicts = l.online, l.lastErr, l.conflicts
+	// A metadata server that stops answering leaves calls waiting rather
+	// than failing, so no answer for 3 s also counts as offline.
+	s.Online, s.LastError, s.Conflicts = l.online && time.Since(l.contact) < 3*time.Second, l.lastErr, l.conflicts
 	if !l.lastSync.IsZero() {
 		s.LastSync = l.lastSync.Format(time.RFC3339Nano)
 	}
