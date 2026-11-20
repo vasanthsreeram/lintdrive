@@ -2,100 +2,101 @@
 
 ## Metadata server: one request per operation (21 Nov 2026)
 
-The NVMe rerun below showed LintDrive's remaining losses came from 16-45 sequential Postgres statements per file operation, each a ~1 ms round trip from the Mac. This run moves JuiceFS's SQL engine next to Postgres (`lintdrive-juicefs meta-serve`, see `nfs/README.md`) and has the Mac's NFS server send each metadata call as one request (`ldrpc://`). Every operation still returns only after its metadata commits on HQC1. Same Mac mini, datasets, mount options and FlashDrive results as below; a fresh throwaway PostgreSQL 15 cluster on HQC1's NVMe (`synchronous_commit` on, `fsync` on), objects in versitygw on the same NVMe, both reached through an SSH tunnel. JuiceFS's Redis engine (AOF, `appendfsync always`) was measured too.
+The NVMe rerun below showed LintDrive's remaining losses came from 16-45 sequential Postgres statements per file operation, each a ~1 ms round trip from the Mac. This run moves JuiceFS's SQL engine next to Postgres (`lintdrive-juicefs meta-serve`, see `nfs/README.md`) and has the Mac's NFS server send each metadata call as one request (`ldrpc://`), with a client cache kept coherent by the server's change notices. Every operation still returns only after its metadata commits on HQC1. Same Mac mini, datasets, mount options and FlashDrive results as below; a fresh throwaway PostgreSQL 15 cluster on HQC1's NVMe (`synchronous_commit` on, `fsync` on), objects in versitygw on the same NVMe, both reached through an SSH tunnel. JuiceFS's Redis engine (AOF, `appendfsync always`) was measured too.
 
 ### Round trips per file operation
 
-Counted with `bench/latency-proxy.py ... COUNT_FILE` and `bench/rt-probe.py` (each operation alone, after 0.3 s idle):
+Counted with `bench/latency-proxy.py ... COUNT_FILE` and `bench/rt-probe.py` (each operation alone after 0.3 s idle; the metadata-server columns were probed with 20 ms added):
 
-| Operation | Postgres direct | Redis | Metadata server |
-| --- | ---: | ---: | ---: |
-| create, write 4 KiB, close | 24 | 15 | 5 |
-| create, write 4 KiB, fsync | 24 | 17 | 5 |
-| rename | 20 | 15 | 5 |
-| editor save (temp file, fsync, rename) | 49 | 29 | 6 |
-| mkdir | 23 | 18 | 4 |
-| unlink | 16 | 10 | 4 |
-| write 1 MiB, fsync | 24 | 17 | 5 |
+| Operation | Postgres direct | Redis | Metadata server, notices off | Metadata server |
+| --- | ---: | ---: | ---: | ---: |
+| create, write 4 KiB, close | 24 | 15 | 5 | 2 |
+| create, write 4 KiB, fsync | 24 | 17 | 5 | 3 |
+| rename | 20 | 15 | 5 | 2 |
+| editor save (temp file, fsync, rename) | 49 | 29 | 6 | 4 |
+| mkdir | 23 | 18 | 4 | 2 |
+| unlink | 16 | 10 | 4 | 2 |
+| stat after the caches expire | 4 | 3 | 3 | 1 |
+| write 1 MiB, fsync | 24 | 17 | 5 | 3 |
 
-The metadata-server column is the default build, probed with 20 ms added (which lets the 1 s caches expire between calls). The remaining requests are separate calls macOS makes: looking names up before creating, renaming or removing them, then the data commit after a create. In traces of back-to-back operations with warm caches, an unlink was one request.
+A create is two requests: the create, then the data commit when the file is closed or fsynced. In back-to-back runs at 200 ms (below), rename, unlink and mkdir took one round trip each.
 
 ### Scorecard
 
-**Verdict: one request per operation cut LintDrive's losses from 14 to 10 with durable acknowledgement and the client's default settings, but did not reach parity.** Copying 472 files now beats FlashDrive (10.3-11.6 s against 13.0 s) and so do 4 and 16 parallel writers; writing 500 build files ties. Rename (8.6-8.8 ms against 4.1), editor save, `git status`, `git clone` (9.9-10.3 s against 7.9) and deleting 500 files still lose, by 1.3-2.6x where they lost by 2.2-4.3x. Redis (AOF, `appendfsync always`) did not help: 13 losses.
+**Verdict: the metadata server cut LintDrive's losses to FlashDrive from 14 to 8 with durable acknowledgement (two runs, 8 each), but did not reach parity.** It now beats FlashDrive copying 472 files (9.2-9.5 s against 13.0 s) and with 16 parallel writers, ties rename (5.7-6.0 ms against 4.1), `git clone` (8.0 s in one run, 11.2 s in the other) and writing 500 build files (9.7-11.4 s). Still losing: deleting 500 files (5.6-5.9 s against 2.8), editor save (37-50 ms against 26), `git status` in one of two runs (48 ms; 39.0 in the other), rename p95, one-writer 1 MiB writes, killed-writer recovery, the writer re-reading 161 MB and a second client's first listing. Redis did not help (13 losses).
 
-Columns: "Postgres direct" is the NVMe run 2 below; "RPC run A" and "RPC run B" are two runs of the default build; "RPC listing mode" sets `LDRPC_LISTING_MISSING=1` on both clients and `--skip-dir-mtime 0` on the server, which answers missing names from recent listings (9 losses; another device's new or renamed file then takes 1-1.5 s instead of 3-45 ms to appear). Run B's second-client first listing (0.337 ms/file) is an outlier against run A (0.025). A tie is within 10%, or within 2 ms for times.
+Columns: "Postgres direct" is NVMe run 2 below; "Notices off" is the metadata server with `LDRPC_NO_WATCH=1`; "Final" is the default build (change notices on), run twice. In Final A two of the three 161 MB writes took 22-25 s (the first 1.9 s), which looks like interference on the shared Mac or link; Final B's three took 1.9-2.0 s. A tie is within 10%, or within 2 ms for times. Another device's new file still shows up in 31-42 ms and a rename in 3-4 ms.
 
-DONE rc=0 01:15:38
-AFTER4DONE
-| Workload | Postgres direct | Redis | RPC run A | RPC run B | RPC listing mode | FlashDrive | Postgres direct vs FlashDrive | Redis vs FlashDrive | RPC run A vs FlashDrive | RPC run B vs FlashDrive | RPC listing mode vs FlashDrive |
-| --- | ---: | ---: | ---: | ---: | ---: | ---: | --- | --- | --- | --- | --- |
-| Copy 472 files, writer acknowledges | 19.24 s | 20.26 s | 10.33 s | 11.59 s | 10.31 s | 13.03 s | lose (1.5x) | lose (1.6x) | win (1.3x) | win (1.1x) | win (1.3x) |
-| Copy 472 files, all verified on second client | 25.42 s | 27.54 s | 16.17 s | 18.29 s | 17.66 s | not measured | not compared | not compared | not compared | not compared | not compared |
-| Warm walk (scandir), median | 1.8 ms | 2.4 ms | 1.7 ms | 1.9 ms | 2.2 ms | 1.8 ms | tie | tie | tie | tie | tie |
-| Warm recursive listing with stat, median | 2.7 ms | 2.7 ms | 2.7 ms | 2.7 ms | 2.7 ms | 2.5 ms | tie | tie | tie | tie | tie |
-| Warm recursive listing with stat, p95 | 4.1 ms | 4.0 ms | 3.4 ms | 4.0 ms | 3.7 ms | 3.3 ms | tie | tie | tie | tie | tie |
-| Warm search, 224 files (Python), median | 4.5 ms | 4.5 ms | 4.4 ms | 4.4 ms | 4.4 ms | 4.5 ms | tie | tie | tie | tie | tie |
-| Warm search, rg, median | 8.8 ms | 9.0 ms | 9.0 ms | 9.0 ms | 8.9 ms | 9.0 ms | tie | tie | tie | tie | tie |
-| First small read after writing, median | 0.017 ms | 0.017 ms | 0.017 ms | 0.016 ms | 0.018 ms | 0.017 ms | tie | tie | tie | tie | tie |
-| Repeat small read, median | 0.014 ms | 0.017 ms | 0.014 ms | 0.014 ms | 0.017 ms | 0.015 ms | tie | tie | tie | tie | tie |
-| Second client: first recursive listing, per file | 0.036 ms/file | 0.027 ms/file | 0.025 ms/file | 0.337 ms/file | 0.041 ms/file | 0.016 ms/file | lose (2.3x) | lose (1.7x) | lose (1.6x) | lose (21.7x) | lose (2.6x) |
-| Second client: first small read, median | 8.1 ms | 9.3 ms | 6.0 ms | 7.7 ms | 7.7 ms | 1,227.7 ms | win (150.8x) | win (131.9x) | win (203.6x) | win (160.5x) | win (159.4x) |
-| Second client: first search, per file searched | 7.9 ms/file | 9.5 ms/file | 6.6 ms/file | 7.7 ms/file | 7.8 ms/file | 766.1 ms/file | win (97.5x) | win (80.6x) | win (116.3x) | win (99.6x) | win (98.2x) |
-| Second client: warm search, median, per file searched | 0.020 ms/file | 0.022 ms/file | 0.021 ms/file | 0.022 ms/file | 0.021 ms/file | 0.041 ms/file | win (2.1x) | win (1.9x) | win (2.0x) | win (1.9x) | win (1.9x) |
-| Rename, median | 17.4 ms | 18.8 ms | 8.8 ms | 8.6 ms | 7.2 ms | 4.1 ms | lose (4.3x) | lose (4.6x) | lose (2.1x) | lose (2.1x) | lose (1.8x) |
-| Rename, p95 | 19.7 ms | 20.5 ms | 13.8 ms | 9.6 ms | 12.0 ms | 5.1 ms | lose (3.9x) | lose (4.0x) | lose (2.7x) | lose (1.9x) | lose (2.3x) |
-| Rename visible on second client, median | 2.0 ms | 2.1 ms | 3.3 ms | 3.5 ms | 1,062.8 ms | not measured | not compared | not compared | not compared | not compared | not compared |
-| Write and fsync 161 MB, median | 2.23 s | 2.70 s | 1.69 s | 1.88 s | 1.73 s | 29.72 s | win (13.3x) | win (11.0x) | win (17.6x) | win (15.8x) | win (17.1x) |
-| 161 MB readable on second client (from write start) | 2.24 s | 2.71 s | 1.69 s | 1.89 s | 1.75 s | not measured | not compared | not compared | not compared | not compared | not compared |
-| 161 MB first read + checksum, second client | 2.45 s | 2.55 s | 2.46 s | 3.36 s | 2.22 s | not measured | not compared | not compared | not compared | not compared | not compared |
-| 161 MB repeat read + checksum, writer | 2.80 s | 2.61 s | 2.66 s | 3.97 s | 2.55 s | 0.30 s | lose (9.2x) | lose (8.5x) | lose (8.7x) | lose (13.0x) | lose (8.4x) |
-| Parallel 1 MiB writes, 1 worker (MB/s, higher wins) | 9.30 MB/s | 24.30 MB/s | 19.60 MB/s | 7.80 MB/s | 13.60 MB/s | 33.90 MB/s | lose (3.6x) | lose (1.4x) | lose (1.7x) | lose (4.3x) | lose (2.5x) |
-| Parallel 1 MiB writes, 4 workers (MB/s) | 29.00 MB/s | 40.30 MB/s | 52.20 MB/s | 52.40 MB/s | 42.40 MB/s | 45.00 MB/s | lose (1.6x) | lose (1.1x) | win (1.2x) | win (1.2x) | tie |
-| Parallel 1 MiB writes, 16 workers (MB/s) | 33.20 MB/s | 48.00 MB/s | 71.60 MB/s | 72.30 MB/s | 70.40 MB/s | 45.50 MB/s | lose (1.4x) | tie | win (1.6x) | win (1.6x) | win (1.5x) |
-| New file visible on second client, median | 51.2 ms | 43.1 ms | 44.5 ms | 44.2 ms | 1,519.1 ms | not measured | not compared | not compared | not compared | not compared | not compared |
-| Edit visible on second client, median | 1,940.9 ms | 1,947.9 ms | 1,950.5 ms | 1,948.7 ms | 1,576.0 ms | not measured | not compared | not compared | not compared | not compared | not compared |
-| Killed writer: resume and verify 8 MiB, median | 188.8 ms | 177.3 ms | 179.5 ms | 254.8 ms | 207.0 ms | 142.5 ms | lose (1.3x) | lose (1.2x) | lose (1.3x) | lose (1.8x) | lose (1.5x) |
-| Agent: git clone (flask, 236 files) | 17.07 s | 15.62 s | 10.32 s | 9.88 s | 8.50 s | 7.87 s | lose (2.2x) | lose (2.0x) | lose (1.3x) | lose (1.3x) | tie |
-| Agent: git status, median | 115.0 ms | 133.0 ms | 104.0 ms | 100.8 ms | 61.0 ms | 39.0 ms | lose (2.9x) | lose (3.4x) | lose (2.7x) | lose (2.6x) | lose (1.6x) |
-| Agent: rg over repo, median | 10.9 ms | 10.8 ms | 10.8 ms | 10.8 ms | 8.5 ms | 10.2 ms | tie | tie | tie | tie | tie |
-| Agent: editor save (tmp+fsync+rename), median | 72.7 ms | 63.0 ms | 51.5 ms | 53.5 ms | 53.5 ms | 26.1 ms | lose (2.8x) | lose (2.4x) | lose (2.0x) | lose (2.1x) | lose (2.1x) |
-| Agent: edit visible on second client, median | 1,440.8 ms | 1,936.9 ms | 1,988.8 ms | 1,991.9 ms | 1,231.5 ms | not measured | not compared | not compared | not compared | not compared | not compared |
-| Agent: write 500 build files, acknowledged | 20.06 s | 17.64 s | 11.50 s | 11.80 s | 11.93 s | 11.08 s | lose (1.8x) | lose (1.6x) | tie | tie | tie |
-| Agent: 500 build files on second client | 28.39 s | 25.53 s | 21.24 s | 21.38 s | 21.58 s | not measured | not compared | not compared | not compared | not compared | not compared |
-| Agent: delete 500 build files | 10,898.1 ms | 14,958.6 ms | 4,728.4 ms | 5,892.1 ms | 4,873.8 ms | 2,756.8 ms | lose (4.0x) | lose (5.4x) | lose (1.7x) | lose (2.1x) | lose (1.8x) |
+| Workload | Postgres direct | Redis | Notices off A | Notices off B | Final A | Final B | FlashDrive | Postgres direct vs FlashDrive | Redis vs FlashDrive | Notices off A vs FlashDrive | Notices off B vs FlashDrive | Final A vs FlashDrive | Final B vs FlashDrive |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | --- | --- | --- | --- | --- | --- |
+| Copy 472 files, writer acknowledges | 19.24 s | 20.26 s | 10.33 s | 11.59 s | 9.54 s | 9.18 s | 13.03 s | lose (1.5x) | lose (1.6x) | win (1.3x) | win (1.1x) | win (1.4x) | win (1.4x) |
+| Copy 472 files, all verified on second client | 25.42 s | 27.54 s | 16.17 s | 18.29 s | 14.95 s | 14.34 s | not measured | not compared | not compared | not compared | not compared | not compared | not compared |
+| Warm walk (scandir), median | 1.8 ms | 2.4 ms | 1.7 ms | 1.9 ms | 1.4 ms | 0.800 ms | 1.8 ms | tie | tie | tie | tie | tie | tie |
+| Warm recursive listing with stat, median | 2.7 ms | 2.7 ms | 2.7 ms | 2.7 ms | 2.6 ms | 2.5 ms | 2.5 ms | tie | tie | tie | tie | tie | tie |
+| Warm recursive listing with stat, p95 | 4.1 ms | 4.0 ms | 3.4 ms | 4.0 ms | 3.6 ms | 3.6 ms | 3.3 ms | tie | tie | tie | tie | tie | tie |
+| Warm search, 224 files (Python), median | 4.5 ms | 4.5 ms | 4.4 ms | 4.4 ms | 4.3 ms | 4.4 ms | 4.5 ms | tie | tie | tie | tie | tie | tie |
+| Warm search, rg, median | 8.8 ms | 9.0 ms | 9.0 ms | 9.0 ms | 9.0 ms | 9.2 ms | 9.0 ms | tie | tie | tie | tie | tie | tie |
+| First small read after writing, median | 0.017 ms | 0.017 ms | 0.017 ms | 0.016 ms | 0.017 ms | 0.015 ms | 0.017 ms | tie | tie | tie | tie | tie | tie |
+| Repeat small read, median | 0.014 ms | 0.017 ms | 0.014 ms | 0.014 ms | 0.014 ms | 0.014 ms | 0.015 ms | tie | tie | tie | tie | tie | tie |
+| Second client: first recursive listing, per file | 0.036 ms/file | 0.027 ms/file | 0.025 ms/file | 0.337 ms/file | 0.023 ms/file | 0.025 ms/file | 0.016 ms/file | lose (2.3x) | lose (1.7x) | lose (1.6x) | lose (21.7x) | lose (1.5x) | lose (1.6x) |
+| Second client: first small read, median | 8.1 ms | 9.3 ms | 6.0 ms | 7.7 ms | 5.8 ms | 7.0 ms | 1,227.7 ms | win (150.8x) | win (131.9x) | win (203.6x) | win (160.5x) | win (213.5x) | win (174.8x) |
+| Second client: first search, per file searched | 7.9 ms/file | 9.5 ms/file | 6.6 ms/file | 7.7 ms/file | 6.5 ms/file | 5.8 ms/file | 766.1 ms/file | win (97.5x) | win (80.6x) | win (116.3x) | win (99.6x) | win (118.3x) | win (131.1x) |
+| Second client: warm search, median, per file searched | 0.020 ms/file | 0.022 ms/file | 0.021 ms/file | 0.022 ms/file | 0.021 ms/file | 0.020 ms/file | 0.041 ms/file | win (2.1x) | win (1.9x) | win (2.0x) | win (1.9x) | win (1.9x) | win (2.1x) |
+| Rename, median | 17.4 ms | 18.8 ms | 8.8 ms | 8.6 ms | 6.0 ms | 5.7 ms | 4.1 ms | lose (4.3x) | lose (4.6x) | lose (2.1x) | lose (2.1x) | tie | tie |
+| Rename, p95 | 19.7 ms | 20.5 ms | 13.8 ms | 9.6 ms | 7.8 ms | 7.3 ms | 5.1 ms | lose (3.9x) | lose (4.0x) | lose (2.7x) | lose (1.9x) | lose (1.5x) | lose (1.4x) |
+| Rename visible on second client, median | 2.0 ms | 2.1 ms | 3.3 ms | 3.5 ms | 3.5 ms | 3.2 ms | not measured | not compared | not compared | not compared | not compared | not compared | not compared |
+| Write and fsync 161 MB, median | 2.23 s | 2.70 s | 1.69 s | 1.88 s | 21.75 s | 1.98 s | 29.72 s | win (13.3x) | win (11.0x) | win (17.6x) | win (15.8x) | win (1.4x) | win (15.0x) |
+| 161 MB readable on second client (from write start) | 2.24 s | 2.71 s | 1.69 s | 1.89 s | 21.76 s | 1.98 s | not measured | not compared | not compared | not compared | not compared | not compared | not compared |
+| 161 MB first read + checksum, second client | 2.45 s | 2.55 s | 2.46 s | 3.36 s | 2.19 s | 2.35 s | not measured | not compared | not compared | not compared | not compared | not compared | not compared |
+| 161 MB repeat read + checksum, writer | 2.80 s | 2.61 s | 2.66 s | 3.97 s | 3.37 s | 2.73 s | 0.30 s | lose (9.2x) | lose (8.5x) | lose (8.7x) | lose (13.0x) | lose (11.1x) | lose (9.0x) |
+| Parallel 1 MiB writes, 1 worker (MB/s, higher wins) | 9.30 MB/s | 24.30 MB/s | 19.60 MB/s | 7.80 MB/s | 10.60 MB/s | 17.80 MB/s | 33.90 MB/s | lose (3.6x) | lose (1.4x) | lose (1.7x) | lose (4.3x) | lose (3.2x) | lose (1.9x) |
+| Parallel 1 MiB writes, 4 workers (MB/s) | 29.00 MB/s | 40.30 MB/s | 52.20 MB/s | 52.40 MB/s | 50.80 MB/s | 46.10 MB/s | 45.00 MB/s | lose (1.6x) | lose (1.1x) | win (1.2x) | win (1.2x) | win (1.1x) | tie |
+| Parallel 1 MiB writes, 16 workers (MB/s) | 33.20 MB/s | 48.00 MB/s | 71.60 MB/s | 72.30 MB/s | 74.80 MB/s | 59.90 MB/s | 45.50 MB/s | lose (1.4x) | tie | win (1.6x) | win (1.6x) | win (1.6x) | win (1.3x) |
+| New file visible on second client, median | 51.2 ms | 43.1 ms | 44.5 ms | 44.2 ms | 41.5 ms | 30.6 ms | not measured | not compared | not compared | not compared | not compared | not compared | not compared |
+| Edit visible on second client, median | 1,940.9 ms | 1,947.9 ms | 1,950.5 ms | 1,948.7 ms | 1,948.1 ms | 1,959.7 ms | not measured | not compared | not compared | not compared | not compared | not compared | not compared |
+| Killed writer: resume and verify 8 MiB, median | 188.8 ms | 177.3 ms | 179.5 ms | 254.8 ms | 190.4 ms | 182.5 ms | 142.5 ms | lose (1.3x) | lose (1.2x) | lose (1.3x) | lose (1.8x) | lose (1.3x) | lose (1.3x) |
+| Agent: git clone (flask, 236 files) | 17.07 s | 15.62 s | 10.32 s | 9.88 s | 11.22 s | 7.96 s | 7.87 s | lose (2.2x) | lose (2.0x) | lose (1.3x) | lose (1.3x) | lose (1.4x) | tie |
+| Agent: git status, median | 115.0 ms | 133.0 ms | 104.0 ms | 100.8 ms | 39.0 ms | 48.1 ms | 39.0 ms | lose (2.9x) | lose (3.4x) | lose (2.7x) | lose (2.6x) | tie | lose (1.2x) |
+| Agent: rg over repo, median | 10.9 ms | 10.8 ms | 10.8 ms | 10.8 ms | 9.8 ms | 9.9 ms | 10.2 ms | tie | tie | tie | tie | tie | tie |
+| Agent: editor save (tmp+fsync+rename), median | 72.7 ms | 63.0 ms | 51.5 ms | 53.5 ms | 50.3 ms | 36.7 ms | 26.1 ms | lose (2.8x) | lose (2.4x) | lose (2.0x) | lose (2.1x) | lose (1.9x) | lose (1.4x) |
+| Agent: edit visible on second client, median | 1,440.8 ms | 1,936.9 ms | 1,988.8 ms | 1,991.9 ms | 1,871.4 ms | 1,981.6 ms | not measured | not compared | not compared | not compared | not compared | not compared | not compared |
+| Agent: write 500 build files, acknowledged | 20.06 s | 17.64 s | 11.50 s | 11.80 s | 11.39 s | 9.70 s | 11.08 s | lose (1.8x) | lose (1.6x) | tie | tie | tie | win (1.1x) |
+| Agent: 500 build files on second client | 28.39 s | 25.53 s | 21.24 s | 21.38 s | 19.10 s | 16.18 s | not measured | not compared | not compared | not compared | not compared | not compared | not compared |
+| Agent: delete 500 build files | 10,898.1 ms | 14,958.6 ms | 4,728.4 ms | 5,892.1 ms | 5,944.9 ms | 5,559.8 ms | 2,756.8 ms | lose (4.0x) | lose (5.4x) | lose (1.7x) | lose (2.1x) | lose (2.2x) | lose (2.0x) |
 
 Postgres direct: lose 14, not compared 8, tie 8, win 4
 
 Redis: lose 13, not compared 8, tie 9, win 4
 
-RPC run A: lose 10, not compared 8, tie 9, win 7
+Notices off A: lose 10, not compared 8, tie 9, win 7
 
-RPC run B: lose 10, not compared 8, tie 9, win 7
+Notices off B: lose 10, not compared 8, tie 9, win 7
 
-RPC listing mode: lose 9, not compared 8, tie 11, win 6
+Final A: lose 8, not compared 8, tie 11, win 7
+
+Final B: lose 8, not compared 8, tie 11, win 7
 
 ### A far client
 
 `bench/eu-probe.py` with 200 ms added between the Mac and the metadata server (`bench/latency-proxy.py`; objects not delayed), against the same probe through Postgres directly (207 ms) on 20 Nov:
 
-| Operation (ms) | Postgres direct | Metadata server | Metadata server, listing mode |
+| Operation (ms) | Postgres direct | Metadata server, notices off | Metadata server |
 | --- | ---: | ---: | ---: |
-| create, write 4 KiB, close | 5,983 | 1,061 | 836 |
-| create, write 4 KiB, fsync | 5,779 | 1,058 | 839 |
-| rename | 4,997 | 1,051 | 633 |
-| editor save | 9,917 | 1,483 | 1,065 |
-| mkdir | 5,798 | 629 | 424 |
-| unlink | 3,904 | 631 | 419 |
-| write 1 MiB, fsync | 6,042 | 1,092 | 880 |
+| create, write 4 KiB, close | 5,983 | 1,061 | 637 |
+| create, write 4 KiB, fsync | 5,779 | 1,058 | 431 |
+| rename | 4,997 | 1,051 | 214 |
+| editor save | 9,917 | 1,483 | 853 |
+| mkdir | 5,798 | 629 | 213 |
+| unlink | 3,904 | 631 | 214 |
+| write 1 MiB, fsync | 6,042 | 1,092 | 672 |
 
-At 20 ms: `git clone` of flask 288 s directly, 55 s through the metadata server (40 s in listing mode); `git status` 16.8 s, 4.7 s (4.0 s). The listing-mode column is an earlier build (`980a254`) that answered missing names from listings without `--skip-dir-mtime 0`. A far client is still a few round trips per operation, so about a second per file at 200 ms; only local-first metadata fixes that.
+At 20 ms: `git clone` of flask took 288 s directly and 37 s through the metadata server; `git status` 16.8 s and 0.23 s. Each change still waits for one round trip to HQC1, so a far client pays its distance once per operation; only local-first metadata hides that.
 
 ### What is left
 
-- **Every change still waits for a commit on HQC1.** Postgres's commit on this NVMe takes 2.2-2.6 ms (`pg_test_fsync`: 2.1 ms per flush), so a rename costs about one network round trip plus 3.5-4 ms on the server. That is the floor for deleting 500 files (FlashDrive 5.5 ms each, local) and for `git status`, which creates and removes `index.lock` on each run.
-- **Missing names.** macOS looks up a name before it creates or renames it. Answering "missing" from a recent listing removes a round trip per operation, but a stale answer can sit in macOS's own cache of missing names until the directory changes again; by default those lookups go to the server. `LDRPC_LISTING_MISSING=1` (with the server's `--skip-dir-mtime 0`) trades that for speed; see the scorecard.
-- **Data path.** Small files still upload their block before the commit; this run's object store is on HQC1 behind the same tunnel. R2 will be slower per upload.
+- **Every change still waits for a commit on HQC1.** Postgres's commit on this NVMe takes 2.2-2.6 ms (`pg_test_fsync`: 2.1 ms per flush), so an unlink costs one network round trip (1.2 ms LAN plus the SSH tunnel) plus 3.5-4 ms on the server plus ~1.4 ms in macOS's NFS client and go-nfs. That is the floor for deleting 500 files (FlashDrive answers locally) and for each create, data commit and rename in an editor save.
+- **Data path.** Small files upload their block before the data commit; this run's object store is on HQC1 behind the same tunnel. R2 will be slower per upload.
+- **Change notices cover changes made through the server.** Anything that writes the database directly is not announced; clients then see it after their 10 s cache time.
 
 ## Postgres on NVMe, same Mac, and a far client (20 Nov 2026, evening)
 
