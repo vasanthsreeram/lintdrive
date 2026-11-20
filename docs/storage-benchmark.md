@@ -1,5 +1,131 @@
 # LintDrive storage benchmark
 
+## Postgres on NVMe, same Mac, and a far client (20 Nov 2026, evening)
+
+The same benchmark as the section below, rerun after HQC1's metadata database moved from its full SATA disk to NVMe. Everything else matched: the same Mac mini, the `benchmark-parity` build (`lintdrive-juicefs`, JuiceFS 1.4.2), the same datasets, both mounts through macOS NFS, `--free-space-ratio=0.02`, and FlashDrive's results from the earlier run (FlashDrive was not rerun). Metadata was a throwaway PostgreSQL 15 cluster with its data on HQC1's NVMe and durable commits (`synchronous_commit` on), reached over Tailscale through an SSH tunnel. Objects were in an S3-compatible gateway (versitygw 1.11.0) on the same NVMe; the earlier run's store was also on HQC1, but on the SATA disk. The flask mirror was fetched again on 20 Nov (236 files, as before).
+
+- **Commit latency** (pgbench, one client, one-row durable insert, every 30 s during the runs): median 2.6 ms, maximum 4.4 ms over 21 samples. During the SATA run it was 124 ms.
+- **Round trip from the Mac's NFS server to Postgres** (`bench/pg-ping.py`): `select 1` 1.05 ms, one-row insert and commit 3.5 ms.
+
+### Scorecard
+
+**Verdict: Postgres on NVMe did not flip a single loss. LintDrive still loses 14 rows to FlashDrive with durable acknowledgement and 11 with background uploads.** NVMe removed the slow commits and cut every loss's margin (`git status` 231 ms to 115-119 ms, `git clone` 26.8 s to 17.1 s, deleting 500 files 17.4 s to 10.4-10.9 s, one-worker 1 MiB writes from 1.8 MB/s to 9-19 MB/s). What remains is the number of round trips to Postgres per file operation, not the disk.
+
+LintDrive was run twice with default settings (durable) and once with background uploads (`--writeback`). A tie is within 10%, or within 2 ms for times.
+
+| Workload | 20 Nov SATA | NVMe run 1 | NVMe run 2 | NVMe, background uploads | FlashDrive | 20 Nov SATA vs FlashDrive | NVMe run 1 vs FlashDrive | NVMe run 2 vs FlashDrive | NVMe, background uploads vs FlashDrive |
+| --- | ---: | ---: | ---: | ---: | ---: | --- | --- | --- | --- |
+| Copy 472 files, writer acknowledges | 23.03 s | 24.32 s | 19.24 s | 19.93 s | 13.03 s | lose (1.8x) | lose (1.9x) | lose (1.5x) | lose (1.5x) |
+| Copy 472 files, all verified on second client | 29.39 s | 31.97 s | 25.42 s | 27.33 s | not measured | not compared | not compared | not compared | not compared |
+| Warm walk (scandir), median | 1.3 ms | 1.8 ms | 1.8 ms | 2.0 ms | 1.8 ms | tie | tie | tie | tie |
+| Warm recursive listing with stat, median | 2.8 ms | 3.5 ms | 2.7 ms | 2.7 ms | 2.5 ms | tie | tie | tie | tie |
+| Warm recursive listing with stat, p95 | 3.3 ms | 59.9 ms | 4.1 ms | 4.1 ms | 3.3 ms | tie | lose (17.9x) | tie | tie |
+| Warm search, 224 files (Python), median | 4.4 ms | 4.4 ms | 4.5 ms | 4.4 ms | 4.5 ms | tie | tie | tie | tie |
+| Warm search, rg, median | 9.0 ms | 9.0 ms | 8.8 ms | 8.9 ms | 9.0 ms | tie | tie | tie | tie |
+| First small read after writing, median | 0.017 ms | 0.016 ms | 0.017 ms | 0.015 ms | 0.017 ms | tie | tie | tie | tie |
+| Repeat small read, median | 0.015 ms | 0.014 ms | 0.014 ms | 0.014 ms | 0.015 ms | tie | tie | tie | tie |
+| Second client: first recursive listing, per file | 0.028 ms/file | 0.030 ms/file | 0.036 ms/file | 0.030 ms/file | 0.016 ms/file | lose (1.8x) | lose (1.9x) | lose (2.3x) | lose (1.9x) |
+| Second client: first small read, median | 8.1 ms | 9.0 ms | 8.1 ms | 7.4 ms | 1,227.7 ms | win (152.1x) | win (136.6x) | win (150.8x) | win (166.7x) |
+| Second client: first search, per file searched | 7.7 ms/file | 8.8 ms/file | 7.9 ms/file | 8.0 ms/file | 766.1 ms/file | win (99.7x) | win (86.7x) | win (97.5x) | win (96.2x) |
+| Second client: warm search, median, per file searched | 0.022 ms/file | 0.020 ms/file | 0.020 ms/file | 0.020 ms/file | 0.041 ms/file | win (1.9x) | win (2.0x) | win (2.1x) | win (2.0x) |
+| Rename, median | 17.2 ms | 23.7 ms | 17.4 ms | 20.0 ms | 4.1 ms | lose (4.2x) | lose (5.8x) | lose (4.3x) | lose (4.9x) |
+| Rename, p95 | 20.3 ms | 35.9 ms | 19.7 ms | 25.6 ms | 5.1 ms | lose (4.0x) | lose (7.0x) | lose (3.9x) | lose (5.0x) |
+| Rename visible on second client, median | 2.0 ms | 2.7 ms | 2.0 ms | 2.4 ms | not measured | not compared | not compared | not compared | not compared |
+| Write and fsync 161 MB, median | 12.87 s | 2.09 s | 2.23 s | 2.51 s | 29.72 s | win (2.3x) | win (14.2x) | win (13.3x) | win (11.9x) |
+| 161 MB readable on second client (from write start) | 12.89 s | 2.10 s | 2.24 s | 2.52 s | not measured | not compared | not compared | not compared | not compared |
+| 161 MB first read + checksum, second client | 2.32 s | 2.33 s | 2.45 s | 2.50 s | not measured | not compared | not compared | not compared | not compared |
+| 161 MB repeat read + checksum, writer | 1.85 s | 2.49 s | 2.80 s | 1.27 s | 0.30 s | lose (6.1x) | lose (8.2x) | lose (9.2x) | lose (4.2x) |
+| Parallel 1 MiB writes, 1 worker (MB/s, higher wins) | 1.80 MB/s | 19.30 MB/s | 9.30 MB/s | 4.80 MB/s | 33.90 MB/s | lose (18.8x) | lose (1.8x) | lose (3.6x) | lose (7.1x) |
+| Parallel 1 MiB writes, 4 workers (MB/s) | 1.50 MB/s | 35.50 MB/s | 29.00 MB/s | 44.20 MB/s | 45.00 MB/s | lose (30.0x) | lose (1.3x) | lose (1.6x) | tie |
+| Parallel 1 MiB writes, 16 workers (MB/s) | 4.10 MB/s | 42.70 MB/s | 33.20 MB/s | 52.30 MB/s | 45.50 MB/s | lose (11.1x) | tie | lose (1.4x) | win (1.1x) |
+| New file visible on second client, median | 68.0 ms | 48.6 ms | 51.2 ms | 46.3 ms | not measured | not compared | not compared | not compared | not compared |
+| Edit visible on second client, median | 1,916.9 ms | 1,940.6 ms | 1,940.9 ms | 1,946.2 ms | not measured | not compared | not compared | not compared | not compared |
+| Killed writer: resume and verify 8 MiB, median | 209.7 ms | 203.9 ms | 188.8 ms | 126.3 ms | 142.5 ms | lose (1.5x) | lose (1.4x) | lose (1.3x) | win (1.1x) |
+| Agent: git clone (flask, 236 files) | 26.80 s | 17.25 s | 17.07 s | 16.57 s | 7.87 s | lose (3.4x) | lose (2.2x) | lose (2.2x) | lose (2.1x) |
+| Agent: git status, median | 230.6 ms | 118.6 ms | 115.0 ms | 119.0 ms | 39.0 ms | lose (5.9x) | lose (3.0x) | lose (2.9x) | lose (3.1x) |
+| Agent: rg over repo, median | 10.7 ms | 10.3 ms | 10.9 ms | 11.2 ms | 10.2 ms | tie | tie | tie | tie |
+| Agent: editor save (tmp+fsync+rename), median | 98.5 ms | 77.6 ms | 72.7 ms | 67.5 ms | 26.1 ms | lose (3.8x) | lose (3.0x) | lose (2.8x) | lose (2.6x) |
+| Agent: edit visible on second client, median | 1,990.3 ms | 1,017.5 ms | 1,440.8 ms | 1,983.7 ms | not measured | not compared | not compared | not compared | not compared |
+| Agent: write 500 build files, acknowledged | 30.53 s | 20.25 s | 20.06 s | 17.41 s | 11.08 s | lose (2.8x) | lose (1.8x) | lose (1.8x) | lose (1.6x) |
+| Agent: 500 build files on second client | 40.67 s | 29.71 s | 28.39 s | 25.90 s | not measured | not compared | not compared | not compared | not compared |
+| Agent: delete 500 build files | 17,371.3 ms | 10,445.7 ms | 10,898.1 ms | 10,860.1 ms | 2,756.8 ms | lose (6.3x) | lose (3.8x) | lose (4.0x) | lose (3.9x) |
+
+With background uploads, killed-writer recovery (126 ms against 143 ms) and 16 parallel writers (52 against 46 MB/s) became wins and 4 parallel writers a tie. On the 20 Nov SATA disk the background-upload run lost 13 rows.
+
+### Why the remaining rows lose
+
+Each single file operation sends 16 to 45 SQL statements to Postgres one after another (`log_statement` on the throwaway cluster, one operation at a time, cold caches):
+
+| Operation | SQL statements | Transactions |
+| --- | ---: | ---: |
+| Create, write 4 KiB, close | 25 | 3 |
+| Create, write 4 KiB, fsync | 22 | 2 |
+| Rename | 21 | 1 |
+| Editor save (temp file, fsync, rename) | 45 | 3 |
+| mkdir | 30 | 4 |
+| unlink | 16 | 1 |
+| Write 1 MiB and fsync | 38 | 6 |
+| stat after the 1 s caches expire | 3 | 0 |
+
+A rename does eight lookups (path resolution through JuiceFS's path API, and the NFS LOOKUP and GETATTR calls around it), then a transaction of eleven statements. At about 1 ms per round trip, that is the 17-24 ms rename. Only the commit used to depend on the disk, so moving to NVMe saved one slow flush per transaction and left the round trips.
+
+| Row still lost | Measured cause | What fixes it |
+| --- | --- | --- |
+| Copy 472 files; write 500 build files; `git clone` | about 25 round trips per created file | Fewer round trips: a metadata service next to Postgres that runs each operation in one request |
+| Rename (median and p95); editor save | 21 and 45 statements | Same |
+| Delete 500 files | 16 statements per unlink | Same |
+| `git status` | `lstat` of 236 files; each attribute lookup after the 1 s caches expire costs about three statements | Longer attribute caches (a consistency trade-off), or the same service |
+| Parallel 1 MiB writes, 1 and 4 workers (durable) | 38 statements per file plus the upload before fsync returns | Same; background uploads already tie at 4 workers and win at 16 |
+| Killed-writer recovery (durable) | upload before fsync returns, plus round trips | Background uploads already win |
+| Second client: first recursive listing | 14-17 ms for 472 files against 7.5 ms; per-directory lookups | Small; a readdir that returns attributes in one query per directory |
+| Writer re-reading the 161 MB file it just wrote | uploaded blocks are not kept in the writer's cache | `--cache-large-write` (below); not reliable yet |
+
+None of these is fixed by faster storage. The ones marked "Same" are FlashDrive's local-first advantage unless LintDrive's metadata path changes: FlashDrive answers from the Mac and uploads later.
+
+### A client far from the metadata server (EU projection)
+
+A LintDrive client on the EU VPS talking to Postgres on HQC1 would see a 167-247 ms round trip. `bench/latency-proxy.py` added a fixed delay between the Mac's NFS server process and Postgres (nothing was installed on eu01), and `bench/eu-probe.py` timed each operation (median of 5). Measured round trips through the proxy: 1.1 ms, 26.3 ms and 206.9 ms.
+
+| Operation | 1.1 ms | 26.3 ms | 206.9 ms | Round trips per operation at 206.9 ms |
+| --- | ---: | ---: | ---: | ---: |
+| Create, write 4 KiB, close | 39 ms | 484 ms | 5,983 ms | 29 |
+| Create, write 4 KiB, fsync | 41 ms | 475 ms | 5,779 ms | 28 |
+| Write 1 MiB and fsync | 55 ms | 508 ms | 6,042 ms | 29 |
+| Rename | 25 ms | 474 ms | 4,997 ms | 24 |
+| Editor save | 64 ms | 1,018 ms | 9,917 ms | 48 |
+| mkdir | 37 ms | 522 ms | 5,798 ms | 28 |
+| Delete | 16 ms | 322 ms | 3,904 ms | 19 |
+| stat after the caches expire | 9 ms | 107 ms | 830 ms | 4 |
+| Small read after the caches expire | 10 ms | 137 ms | 1,237 ms | 6 |
+| `git clone` flask (236 files) | 21.2 s | 288.0 s | not run | |
+| `git status`, median | 121 ms | 16,804 ms | not run | |
+
+Every row LintDrive still loses is round-trip bound. Projected from those per-operation counts (inferred, not run end to end; the clone and status rows scale from the 26.3 ms run and are lower bounds, because 1 s caches expire during slow operations):
+
+| Row still lost | FlashDrive | LintDrive, Mac to HQC1 | LintDrive at 167 ms | LintDrive at 247 ms |
+| --- | ---: | ---: | ---: | ---: |
+| Copy 472 files | 13.0 s | 19-24 s | about 38 min | about 56 min |
+| Rename, median | 4.1 ms | 17-24 ms | 4.0 s | 6.0 s |
+| Editor save | 26 ms | 68-78 ms | 8.0 s | 11.8 s |
+| `git clone` flask | 7.9 s | 17 s | at least 30 min | at least 44 min |
+| `git status` | 39 ms | 115-119 ms | at least 110 s | at least 164 s |
+| Write 500 build files | 11.1 s | 17-20 s | about 42 min | about 62 min |
+| Delete 500 files | 2.8 s | 10.4-10.9 s | about 27 min | about 40 min |
+| Parallel 1 MiB writes, 1 worker | 33.9 MB/s | 5-19 MB/s | about 0.2 MB/s | about 0.15 MB/s |
+| Killed-writer recovery | 143 ms | 126-204 ms | about 5 s | about 7 s |
+| Second client: first small read | 1,228 ms | 8 ms (win) | about 1.0 s (win, 1.2x) | about 1.5 s (lose, 1.2x) |
+
+FlashDrive's numbers do not change with distance because it acknowledges locally. Warm reads stay local for LintDrive too, but only for one second: after its attribute and entry caches expire, each `stat` costs about four round trips (0.8 s at 207 ms).
+
+To beat FlashDrive on every row from the EU server, the round trips per operation have to leave the critical path. Two designs, in order (proposed, not built in this job):
+
+1. **One request per operation.** Run JuiceFS's metadata engine as a small service next to Postgres and have clients send each file operation as one request. On the Mac to HQC1 link that would make a rename about one 1 ms round trip plus about 21 local statements (0.05 ms each on HQC1) plus a 2.5 ms commit: roughly 4-5 ms, a tie with FlashDrive's 4.1 ms. It keeps durable acknowledgement. From the EU server it is still one 167-247 ms round trip per operation, so it is not enough there.
+2. **Local-first metadata.** Acknowledge creates, renames and deletes from a journal on the client and replay it to Postgres in the background, as background uploads already do for data. This is what FlashDrive does, and the only design that wins from the EU server. Trade-off: changes acknowledged but not yet replayed are lost if the client machine dies, and conflicting edits from two clients need resolving. Combined with design 1, the replay stays fast. A regional metadata database helps only the clients in its own region.
+
+### Fix tried
+
+- `--cache-large-write` (keeps uploaded blocks in the writer's cache; no durability change). In separate tests the writer's first read of the 161 MB file fell from 2.06 s to 0.22-0.29 s, against FlashDrive's 0.30 s, in 3 of 4 reads. In the full benchmark phase it stayed at 1.2-2.5 s in all three runs. The Mac's disk was 94% full (13 GiB free). Not made a default on this evidence.
+
 ## Same Mac, LintDrive against FlashDrive (20 Nov 2026)
 
 Both drives ran on one Mac mini (Apple M4, 16 GB, macOS 15.5) and were mounted through macOS's own NFS client on 127.0.0.1. Each product had a writing mount and a second, independent mount of the same drive on the same Mac. The datasets were the 161,393,408-byte public model and 472 source files from three public repositories (32,347,956 bytes), plus a clone of [pallets/flask](https://github.com/pallets/flask) (236 files) from a local mirror for the agent workload. Every read-back was checksummed. Fast operations are the median of 20 samples with the 95th percentile; large transfers and killed-writer recovery are the median of three; copies, clones and first reads after mounting are single runs. `bench/parity.py` runs every workload and `bench/scorecard.py` and `bench/profiles.py` print the tables.
