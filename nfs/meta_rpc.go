@@ -1543,4 +1543,3 @@ func (c *rpcCache) dropEntry(parent Ino, name string) {
 	delete(c.entries, rpcEntryKey{parent, name})
 	c.Unlock()
 }
-
