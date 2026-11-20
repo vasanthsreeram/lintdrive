@@ -71,7 +71,9 @@ def fmt(v, unit, scale):
     if v is None:
         return "not measured"
     v = v * abs(scale) if scale > 0 else v
-    return f"{v:,.2f} {unit}" if unit != "ms" else f"{v:,.1f} ms"
+    if unit == "ms":
+        return f"{v:,.3f} ms" if v < 1 else f"{v:,.1f} ms"
+    return f"{v:,.2f} {unit}"
 
 
 def main():
