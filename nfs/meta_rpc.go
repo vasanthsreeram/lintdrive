@@ -82,24 +82,24 @@ type rpcSlice struct {
 type rpcStat struct{ Length, Space, Inodes int64 }
 
 type RPCReq struct {
-	Op           string
-	Ctx          rpcCtx
-	Ino, Ino2    Ino
-	Name, Name2  string
-	Attr         Attr
-	U8           uint8
-	U16a, U16b   uint16
-	U32a, U32b   uint32
-	U64a, U64b   uint64
-	I64a, I64b   int64
-	Int          int
-	Bool         bool
+	Op            string
+	Ctx           rpcCtx
+	Ino, Ino2     Ino
+	Name, Name2   string
+	Attr          Attr
+	U8            uint8
+	U16a, U16b    uint16
+	U32a, U32b    uint32
+	U64a, U64b    uint64
+	I64a, I64b    int64
+	Int           int
+	Bool          bool
 	Bytes, Bytes2 []byte
-	HasCursor    bool
-	Slice        Slice
-	Slices       []rpcSlice
-	Entries      []*Entry
-	Stats        map[Ino]rpcStat
+	HasCursor     bool
+	Slice         Slice
+	Slices        []rpcSlice
+	Entries       []*Entry
+	Stats         map[Ino]rpcStat
 }
 
 type RPCResp struct {
@@ -115,16 +115,16 @@ type RPCResp struct {
 	// (see rpcCache.dirs)
 	Listed  bool
 	Listing []*Entry
-	I64       int64
-	Int       int
-	Bool      bool
-	Bytes     []byte
-	Slices    []rpcSlice
-	Entries   []*Entry
-	Stat      rpcStat
-	Inodes    map[Ino]uint64
-	Parents   map[Ino]int
-	Sids      []uint64
+	I64     int64
+	Int     int
+	Bool    bool
+	Bytes   []byte
+	Slices  []rpcSlice
+	Entries []*Entry
+	Stat    rpcStat
+	Inodes  map[Ino]uint64
+	Parents map[Ino]int
+	Sids    []uint64
 }
 
 func toRPCSlices(ss []*slice) []rpcSlice {
@@ -883,8 +883,8 @@ func (m *rpcMeta) doLoadQuotas(ctx Context) (map[uint64]*Quota, map[uint64]*Quot
 	}
 	return map[uint64]*Quota{}, map[uint64]*Quota{}, map[uint64]*Quota{}, nil
 }
-func (m *rpcMeta) doFlushQuotas(ctx Context, quotas []*iQuota) error  { return nil }
-func (m *rpcMeta) cleanUgUsage(ctx Context, qtype uint32) error        { return syscall.ENOTSUP }
+func (m *rpcMeta) doFlushQuotas(ctx Context, quotas []*iQuota) error { return nil }
+func (m *rpcMeta) cleanUgUsage(ctx Context, qtype uint32) error      { return syscall.ENOTSUP }
 func (m *rpcMeta) doScanSustainedInodes(ctx Context, fn func(uid, gid uint32, length uint64) error) error {
 	return syscall.ENOTSUP
 }
@@ -1302,8 +1302,8 @@ func (s *RPCServer) refreshSession(sid uint64, info []byte) error {
 // that listing is kept for a quarter of a second, so a file another device
 // creates or changes shows up quickly.
 const (
-	rpcCacheTTL   = time.Second
-	rpcListTTL = 250 * time.Millisecond
+	rpcCacheTTL = time.Second
+	rpcListTTL  = 250 * time.Millisecond
 )
 
 type rpcEntryKey struct {
