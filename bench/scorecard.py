@@ -21,7 +21,7 @@ ROWS = [
     ("Repeat small read, median", "warm_a.small_read_repeat.median", "ms", 1),
     ("Second client: first recursive listing", "cold.first_recursive_listing_ms", "ms", 1),
     ("Second client: first small read, median", "cold.first_small_read.median", "ms", 1),
-    ("Second client: first search", "cold.first_search_ms", "ms", 1),
+    ("Second client: first search, per file searched", "cold.first_search_per_file_ms", "ms", 1),
     ("Second client: warm search, median", "cold.warm_search.median", "ms", 1),
     ("Rename, median", "rename.a.median", "ms", 1),
     ("Rename, p95", "rename.a.p95", "ms", 1),
@@ -79,6 +79,10 @@ def main():
     fd = json.load(open(sys.argv[2]))
     ld["cold"] = ld.get("cold_b", {})
     fd["cold"] = json.load(open(sys.argv[3])).get("cold_b_preexisting", {}) if len(sys.argv) > 3 else {}
+    for d in (ld, fd):
+        c = d["cold"]
+        if c.get("first_search_ms") and c.get("text_files"):
+            c["first_search_per_file_ms"] = c["first_search_ms"] / c["text_files"]
     print("| Workload | LintDrive | FlashDrive | Result |")
     print("| --- | ---: | ---: | --- |")
     for label, path, unit, scale in ROWS:
