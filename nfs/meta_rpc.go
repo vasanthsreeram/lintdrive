@@ -43,6 +43,12 @@ func init() {
 	gob.Register(&Attr{})
 }
 
+// LDRPC_LISTING_MISSING=1 lets a listing also answer that other names are
+// missing (see rpcCache.lookup). Another device's new file can then take up
+// to about 2 s to show up; run the server with --skip-dir-mtime 0, or macOS
+// can keep the stale answer until the directory changes again.
+var rpcListingMissing = os.Getenv("LDRPC_LISTING_MISSING") != ""
+
 // LDRPC_TRACE=1 logs each request the server answers, with its duration.
 var rpcTrace = os.Getenv("LDRPC_TRACE") != ""
 
@@ -1509,7 +1515,7 @@ func (c *rpcCache) lookup(parent Ino, name string, wantAttr bool) (Ino, Attr, sy
 		// Another name may have been created since the listing was taken,
 		// and a stale "missing" answer can stick in macOS's own cache of
 		// missing names, so those go to the server.
-		if strings.HasPrefix(name, "._") {
+		if rpcListingMissing || strings.HasPrefix(name, "._") {
 			if d, ok := c.dirs[parent]; ok && now.Before(d.exp) && !d.names[name] {
 				return 0, Attr{}, syscall.ENOENT, true
 			}
