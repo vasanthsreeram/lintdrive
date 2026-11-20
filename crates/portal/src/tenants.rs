@@ -21,7 +21,8 @@ use url::Url;
 use crate::{
     ApiError, ApiResult,
     connections::random_hex,
-    storage::{MAX_OBJECT_BYTES, expected_upload_size, valid_name},
+    drive::{base_name, valid_path},
+    storage::{MAX_OBJECT_BYTES, expected_upload_size},
 };
 
 const PERSONAL_STORE: &str = "personal";
@@ -147,8 +148,9 @@ fn object_not_found() -> ApiError {
     ApiError::new(StatusCode::NOT_FOUND, "object_not_found")
 }
 
+/// A personal file's name is its full path in the drive.
 fn checked_name(name: &str) -> ApiResult<()> {
-    if valid_name(name) {
+    if valid_path(name) {
         Ok(())
     } else {
         Err(ApiError::new(
@@ -199,6 +201,10 @@ fn postgres_socket_config(_socket: &str) -> Result<Config, Box<dyn Error>> {
 impl Tenants {
     #[cfg(test)]
     pub fn test_database(&self) -> &Pool {
+        &self.db
+    }
+
+    pub(crate) fn pool(&self) -> &Pool {
         &self.db
     }
 
@@ -301,6 +307,28 @@ impl Tenants {
                 .origin()
                 .ascii_serialization()
         })
+    }
+
+    /// Personal storage on a local Postgres socket and an S3-compatible store,
+    /// for checking the drive without the hosted database or bucket.
+    #[cfg(test)]
+    pub async fn local_check(
+        socket: &str,
+        database: &str,
+        endpoint: Url,
+        bucket: String,
+        credentials: Credentials,
+        max_upload_bytes: u64,
+    ) -> Result<Self, Box<dyn Error>> {
+        let mut config = postgres_socket_config(socket)?;
+        config.user("lintdrive").dbname(database);
+        let db = Pool::builder(Manager::new(config, NoTls))
+            .max_size(8)
+            .runtime(Runtime::Tokio1)
+            .build()?;
+        let objects = ObjectStore::new(endpoint, bucket, credentials)?;
+        objects.create_bucket().await?;
+        Self::start(db, objects, max_upload_bytes, None).await
     }
 
     #[cfg(test)]
@@ -418,10 +446,7 @@ impl Tenants {
         let headers = [
             (header::CONTENT_TYPE, "application/octet-stream".to_owned()),
             (header::CONTENT_LENGTH, size.to_string()),
-            (
-                header::CONTENT_DISPOSITION,
-                format!("attachment; filename=\"{name}\""),
-            ),
+            (header::CONTENT_DISPOSITION, attachment(base_name(name))),
         ];
         Ok((
             headers,
@@ -543,7 +568,7 @@ impl Tenants {
             .await
             .map_err(|_| unavailable())?
             .execute(
-                "UPDATE lintdrive_objects SET state = 'ready', expires_at = NULL
+                "UPDATE lintdrive_objects SET state = 'ready', expires_at = NULL, updated_at = now()
              WHERE blob_id = $1 AND state = 'uploading' AND expires_at > now()",
                 &[&pending.blob_id],
             )
@@ -663,7 +688,7 @@ impl Tenants {
             .await
             .map_err(|_| unavailable())?
             .execute(
-                "UPDATE lintdrive_objects SET state = 'ready', expires_at = NULL
+                "UPDATE lintdrive_objects SET state = 'ready', expires_at = NULL, updated_at = now()
                  WHERE blob_id = $1 AND state = 'uploading' AND expires_at > now()",
                 &[&upload],
             )
@@ -813,6 +838,32 @@ fn quota_row(row: &Row) -> Quota {
     }
 }
 
+/// A download header naming the file. Browsers that read `filename*` get
+/// the exact name; older ones get it with anything outside ASCII replaced.
+fn attachment(name: &str) -> String {
+    let ascii: String = name
+        .chars()
+        .map(|c| {
+            if c.is_ascii() && !c.is_ascii_control() && c != '\\' {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    let encoded: String = name
+        .bytes()
+        .map(|byte| {
+            if byte.is_ascii_alphanumeric() || b"!#$&+-.^_`|~".contains(&byte) {
+                (byte as char).to_string()
+            } else {
+                format!("%{byte:02X}")
+            }
+        })
+        .collect();
+    format!("attachment; filename=\"{ascii}\"; filename*=UTF-8''{encoded}")
+}
+
 fn object_key(id: &str, blob: &str) -> String {
     format!("personal/{id}/{blob}")
 }
@@ -863,6 +914,20 @@ impl ObjectStore {
             bucket: Arc::new(bucket),
             credentials: Arc::new(credentials),
         })
+    }
+
+    #[cfg(test)]
+    async fn create_bucket(&self) -> Result<(), Box<dyn Error>> {
+        let url = self
+            .bucket
+            .create_bucket(&self.credentials)
+            .sign(CLEANUP_TIMEOUT);
+        let status = self.http.put(url).send().await?.status();
+        // A bucket left by an earlier run answers 409.
+        if !status.is_success() && status != StatusCode::CONFLICT {
+            return Err(format!("Could not create the local bucket: {status}").into());
+        }
+        Ok(())
     }
 
     async fn probe(&self) -> Result<(), &'static str> {

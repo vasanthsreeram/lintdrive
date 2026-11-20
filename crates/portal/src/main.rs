@@ -1,5 +1,6 @@
 mod access;
 mod connections;
+mod drive;
 mod landing;
 mod storage;
 mod tenants;
@@ -141,6 +142,7 @@ fn app(state: Arc<Portal>) -> Router {
         .route("/auth/logout", post(workos::logout))
         .route("/assets/portal.css", get(css))
         .route("/assets/portal.js", get(script))
+        .route("/assets/drive.css", get(drive_css))
         .route("/assets/sign-in.js", get(sign_in_script))
         .route("/healthz", get(|| async { Json(json!({"status":"ok"})) }))
         .route("/api/device/start", post(start_device))
@@ -185,6 +187,7 @@ fn app(state: Arc<Portal>) -> Router {
             "/api/storage/{store}/{name}",
             get(read_object).put(write_object),
         )
+        .merge(drive::routes())
         .layer(DefaultBodyLimit::max(4096))
         .layer(middleware::from_fn_with_state(
             state.clone(),
@@ -223,6 +226,13 @@ async fn css() -> impl IntoResponse {
     (
         [(header::CONTENT_TYPE, "text/css; charset=utf-8")],
         include_str!("web/portal.css"),
+    )
+}
+
+async fn drive_css() -> impl IntoResponse {
+    (
+        [(header::CONTENT_TYPE, "text/css; charset=utf-8")],
+        include_str!("web/drive.css"),
     )
 }
 
