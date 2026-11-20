@@ -175,7 +175,7 @@ func newLocalFirst(lower lfLower, dir, device string) (*localFirst, error) {
 		lower: lower, dir: dir, upper: filepath.Join(dir, "upper"), device: device,
 		known: map[string]*lfSig{}, knownAt: map[string]time.Time{}, dirty: map[string]bool{},
 		gen: map[string]uint64{}, touched: map[string]time.Time{}, sent: map[uint64]*lfSig{}, white: map[string]bool{}, opaque: map[string]bool{},
-		bgSem: make(chan struct{}, 4), raSem: make(chan struct{}, 8), listings: map[string]*lfListing{}, pinned: map[string]lfPinned{}, wake: make(chan struct{}, 1),
+		bgSem: make(chan struct{}, 4), raSem: make(chan struct{}, 16), listings: map[string]*lfListing{}, pinned: map[string]lfPinned{}, wake: make(chan struct{}, 1),
 		stop: make(chan struct{}), done: make(chan struct{}), online: true,
 	}
 	for _, d := range []string{l.upper, filepath.Join(dir, "tmp")} {
@@ -418,9 +418,22 @@ func (l *localFirst) fetch(d string) (map[string]os.FileInfo, os.FileInfo, error
 		ents []os.FileInfo
 		err  error
 	}
+	// The parent's cached entry for d was read before this listing, so it
+	// can stand for d's attributes and save a round trip.
+	var self os.FileInfo
+	if d != "/" {
+		l.lmu.Lock()
+		if c, ok := l.listings[path.Dir(d)]; ok {
+			self = c.ents[path.Base(d)]
+		}
+		l.lmu.Unlock()
+	}
 	ch := make(chan res, 1)
 	go func() {
-		self, _ := l.lower.Lstat(d)
+		self := self
+		if self == nil {
+			self, _ = l.lower.Lstat(d)
+		}
 		ents, err := l.lower.ReadDir(d)
 		ch <- res{self, ents, err}
 	}()
@@ -515,7 +528,7 @@ func (l *localFirst) listing(d string) (map[string]os.FileInfo, error) {
 	return ents, err
 }
 
-// readAhead fetches the listings below d (up to 256 directories, 8 at a
+// readAhead fetches the listings below d (up to 256 directories, 16 at a
 // time), as a walk of the tree will want them next. A read-ahead listing,
 // when first used, starts the same below itself.
 func (l *localFirst) readAhead(ents map[string]os.FileInfo, d string) {

@@ -34,10 +34,10 @@ go-nfs serves instead of `jfsBilly`. It is an overlay, like Linux overlayfs:
 - **Lower**: the shared volume through `jfsBilly`. Its directory listings are
   cached, so lookups and stats of shared files do not wait for Postgres
   either. Listings used in the last 5 s are re-read every second, others
-  every 5 s, at most 4 at a time (read-ahead, below, at most 8); a listing not re-read for 10 s is read
+  every 5 s, at most 4 at a time (read-ahead, below, at most 16); a listing not re-read for 10 s is read
   again when used. Another device's changes show within about 1 to 2 s in a
   directory in use, as with the 1 s caches of the default mode. Fetching a
-  listing also reads the listings below it ahead (up to 256 directories, 8 at a
+  listing also reads the listings below it ahead (up to 256 directories, 16 at a
   time), so a first walk of a shared tree finds most listings already here.
 - **Merged view**: upper wins; a name deleted here is hidden by a whiteout
   until the delete reaches the shared volume; a directory made here hides
