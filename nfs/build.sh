@@ -50,6 +50,9 @@ perl -0pi -e 's/(\tif !billy\.CapabilityCheck\(fs, billy\.WriteCapability\) \{\n
 perl -0pi -e 's/\tif s\.SetSize != nil \{\n/\tif s.SetSize != nil && (curr.Filesize != *s.SetSize || curr.Mode()&os.ModeSymlink != 0) {\n/ or die "setsize anchor"' "$gonfs/file.go"
 # Create the file with the requested mode instead of 0666 and a CHMOD after.
 perl -0pi -e 's/file, err := fs\.Create\(newFilePath\)/createMode := os.FileMode(0o666)\n\tif attrs.SetMode != nil {\n\t\tcreateMode = os.FileMode(*attrs.SetMode) & os.ModePerm\n\t}\n\tfile, err := fs.OpenFile(newFilePath, os.O_RDWR|os.O_CREATE|os.O_TRUNC, createMode)/ or die "create anchor"' "$gonfs/nfs_oncreate.go"
+# Handle a connection's requests concurrently (see go-nfs/conn_concurrent.go).
+cp "$here/go-nfs/conn_concurrent.go" "$gonfs/"
+perl -0pi -e 's/go c\.serve\(baseCtx\)/go c.serveConcurrent(baseCtx)/ or die "serve anchor"' "$gonfs/server.go"
 go mod edit -replace "github.com/willscott/go-nfs=$gonfs"
 go mod tidy
 go build -trimpath -ldflags "-s -w" -o "$out" .

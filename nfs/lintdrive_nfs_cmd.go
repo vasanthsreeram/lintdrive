@@ -66,7 +66,9 @@ so listen on 127.0.0.1 only.
 Examples:
 $ juicefs nfs sqlite3://myjfs.db 127.0.0.1:19003
 $ mount_nfs -o port=19003,mountport=19003,tcp,vers=3,nolocks,locallocks,actimeo=1 127.0.0.1:/ ~/LintDrive`,
-		Flags: expandFlags(selfFlags, clientFlags(0), shareInfoFlags()),
+		// A 1 s entry cache, like the directory and attribute caches: without it
+		// every NFS call on a file looks its name up in the metadata database.
+		Flags: expandFlags(selfFlags, clientFlags(1), shareInfoFlags()),
 	}
 }
 
