@@ -81,6 +81,8 @@ class Client:
             raise SystemExit(f"port {self.port} is already in use")
         cmd = [self.args.bin, "nfs", "--no-usage-report", "--backup-meta", "0", "--cache-dir", str(self.cache),
                "--cache-size", "2048", "--open-cache=1s", "--free-space-ratio=0.02", "--log", str(self.log)]
+        if self.meta.startswith("ldrpc://"):
+            cmd += ["--no-bgjob"]  # meta-serve runs the volume's background jobs
         if self.lf:
             cmd += ["--local-first", str(self.lf), "--device-name", "Mac A"]
         cmd += [self.meta, f"127.0.0.1:{self.port}"]
@@ -298,16 +300,19 @@ def main():
     ap.add_argument("--meta-host", required=True, help="HOST:PORT of Postgres")
     ap.add_argument("--meta-db", default="vasanth@/lfmeta", help="USER@/DB")
     ap.add_argument("--proxy-port", type=int, default=55461)
+    ap.add_argument("--ldrpc", action="store_true",
+                    help="--meta-host is a meta-serve address (ldrpc://, TLS and device sign-in from the environment)")
+    ap.add_argument("--prefix", default="lf-chk", help="name prefix for the two clients")
     ap.add_argument("--work", required=True)
     ap.add_argument("--out", required=True)
     ap.add_argument("--checks", default="ordering,conflict,crash,safety")
     args = ap.parse_args()
     user, db = args.meta_db.split("@/")
-    url = lambda hp: f"postgres://{user}@{hp}/{db}?sslmode=disable"
+    url = lambda hp: f"ldrpc://{hp}" if args.ldrpc else f"postgres://{user}@{hp}/{db}?sslmode=disable"
     proxy = Proxy(args.proxy_port, args.meta_host)
     proxy.up()
-    a = Client(args, "lf-chk-a", 18471, url(f"127.0.0.1:{args.proxy_port}"), True)
-    b = Client(args, "lf-chk-b", 18472, url(args.meta_host), False)
+    a = Client(args, f"{args.prefix}-a", 18471, url(f"127.0.0.1:{args.proxy_port}"), True)
+    b = Client(args, f"{args.prefix}-b", 18472, url(args.meta_host), False)
     shutil.rmtree(a.lf, ignore_errors=True)
     a.up()
     b.up()
