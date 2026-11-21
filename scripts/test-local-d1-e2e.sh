@@ -65,7 +65,7 @@ for _ in $(seq 1 120); do
     cat "$TMP_DIR/worker.log" >&2
     exit 1
   fi
-  if curl -sf "http://127.0.0.1:$PORT/health" >"$TMP_DIR/health.json" 2>/dev/null; then
+  if curl -sf -H "Authorization: Bearer $TOKEN" "http://127.0.0.1:$PORT/health" >"$TMP_DIR/health.json" 2>/dev/null; then
     break
   fi
   sleep 0.5

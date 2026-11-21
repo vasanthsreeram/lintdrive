@@ -167,11 +167,16 @@ test("auth fails closed when token missing or wrong", async () => {
   );
   assert.equal(r401.status, 401);
 
-  // Health works without auth
-  const health = await worker.fetch(new Request("https://d1-meta.example/health"), {
+  // Health also requires auth
+  const healthAnon = await worker.fetch(new Request("https://d1-meta.example/health"), {
     DB: db,
     META_AUTH_TOKEN: TEST_TOKEN,
   });
+  assert.equal(healthAnon.status, 401);
+  const health = await worker.fetch(
+    new Request("https://d1-meta.example/health", { headers: { authorization: `Bearer ${TEST_TOKEN}` } }),
+    { DB: db, META_AUTH_TOKEN: TEST_TOKEN },
+  );
   assert.equal(health.status, 200);
   const healthBody = await health.json();
   assert.equal(healthBody.ok, true);

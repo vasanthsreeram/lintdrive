@@ -756,6 +756,10 @@ export default {
     const url = new URL(request.url);
     const { db, opPath, alias } = resolveDatabase(url.pathname, env);
 
+    // Every route, including /health, requires the bearer token.
+    const authErr = await authorize(request, env);
+    if (authErr) return authErr;
+
     if (request.method === "GET" && opPath === "/health") {
       const cf = (request as Request & { cf?: { colo?: string } }).cf;
       return jsonResponse({
@@ -766,9 +770,6 @@ export default {
       });
     }
 
-    const authErr = await authorize(request, env);
-    if (authErr) return authErr;
-
     if (!db) {
       return jsonResponse({ error: `database binding not found for '${alias}'` }, 404);
     }
@@ -777,6 +778,16 @@ export default {
       return jsonResponse({ error: "method not allowed" }, 405);
     }
 
+    // Time spent inside the Worker on D1 (Date.now() advances across I/O in Workers),
+    // so clients can split their round trip into network and D1 time.
+    const started = Date.now();
+    const response = await dispatch(db, request, opPath);
+    response.headers.set("x-worker-ms", String(Date.now() - started));
+    return response;
+  },
+};
+
+async function dispatch(db: D1Database, request: Request, opPath: string): Promise<Response> {
     try {
       switch (opPath) {
         case "/v1/init":
@@ -804,5 +815,4 @@ export default {
       const message = err instanceof Error ? err.message : String(err);
       return jsonResponse({ error: message }, 500);
     }
-  },
-};
+}
