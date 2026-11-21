@@ -38,7 +38,7 @@ A.mkdir(parents=True)
 r = {"host": os.uname().nodename}
 
 
-def save():
+def keep():
     json.dump(r, open(a.out, "w"), indent=1)
 
 
@@ -120,7 +120,7 @@ r["editor_save_ms"] = med(save)
 r["mkdir_ms"] = med(lambda i: (d / f"dir{i}").mkdir())
 r["unlink_ms"] = med(lambda i: os.unlink(d / f"r{i}"))
 
-save()
+keep()
 # a single new file: time until the observer sees it
 vis = []
 for i in range(3):
@@ -129,7 +129,7 @@ for i in range(3):
     vis.append(seen(f"ops/vis{i}", now()))
 r["second_client_new_file_s"] = vis
 
-save()
+keep()
 # copy the corpus
 n_corpus = count(a.corpus)
 t0 = now()
@@ -142,7 +142,7 @@ r["copy_corpus_queue_drain_s"] = drain(t_end)
 r["copy_corpus_second_client_s"] = seen("corpus.done", t_end)
 r["copy_corpus_second_client_files"] = count(B / "corpus")
 
-save()
+keep()
 # git clone
 t0 = now()
 subprocess.run(["git", "clone", "-q", "--no-hardlinks", a.repo, str(A / "repo")], check=True)
@@ -154,7 +154,7 @@ r["git_clone_second_client_s"] = seen("repo.done", t_end)
 r["git_status_ms"] = med(lambda i: subprocess.run(["git", "-C", str(A / "repo"), "status", "--porcelain"],
                                                      capture_output=True, check=True), 3)
 
-save()
+keep()
 # delete 500 files that are already on the shared volume
 dd = A / "del"
 dd.mkdir()
