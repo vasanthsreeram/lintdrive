@@ -5,3 +5,10 @@
 *.db
 *.db-shm
 *.db-wal
+
+# Cloudflare / Wrangler local state
+.wrangler/
+.cloudflare/
+.dev.vars
+.dev.vars.*
+node_modules/

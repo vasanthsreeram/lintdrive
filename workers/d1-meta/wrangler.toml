@@ -1,0 +1,10 @@
+name = "lintdrive-d1-meta"
+main = "src/index.ts"
+compatibility_date = "2026-04-01"
+
+# Configure your dedicated D1 database ID before deploying.
+# Keep META_AUTH_TOKEN in Worker secrets (never in wrangler.toml or git).
+[[d1_databases]]
+binding = "DB"
+database_name = "lintdrive-d1-meta-dev"
+database_id = "00000000-0000-0000-0000-000000000000"

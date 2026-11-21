@@ -37,6 +37,25 @@ Use a dedicated database and a dedicated R2 bucket. An operator can initialize t
 
 The adapter disables JuiceFS's automatic metadata backups to follow its [R2 compatibility guidance](https://juicefs.com/docs/community/reference/how_to_set_up_object_storage/#cloudflare-r2). Use Postgres backups and verify restore procedures before storing customer data.
 
+### Cloudflare-native D1 and R2 volume
+
+To store metadata in Cloudflare D1 instead of Postgres, deploy the Worker in [`workers/d1-meta/`](../workers/d1-meta/) bound to a dedicated D1 database (with `META_AUTH_TOKEN` set as a Worker secret) and build the D1-enabled JuiceFS binary via [`juicefs-d1/scripts/build-juicefs-d1.sh`](../juicefs-d1/scripts/build-juicefs-d1.sh). See [the Cloudflare-native JuiceFS design document](cloudflare-native-juicefs.md) for architecture and D1 read-replication details.
+
+Format a dedicated volume using an authorized runtime with `META_PASSWORD` and R2 credentials:
+
+```sh
+juicefs-d1 format --storage s3 --bucket https://ACCOUNT_ID.r2.cloudflarestorage.com/BUCKET \
+  d1://lintdrive-d1-meta.example.workers.dev/vol1 lintdrive
+```
+
+Launch the desktop app with a credential-free `d1://` endpoint and `LINTDRIVE_JUICEFS_BIN` pointing at `juicefs-d1`. `META_PASSWORD` is inherited from the runtime secret provider (never placed in the URL):
+
+```sh
+LINTDRIVE_JUICEFS_BIN=/path/to/juicefs-d1 \
+  LINTDRIVE_METADATA_ENDPOINT='d1://lintdrive-d1-meta.example.workers.dev/vol1?consistency=session' \
+  cargo run --locked -p lintdrive-desktop
+```
+
 ## Connect an agent over MCP
 
 Build the `lintdrive-mcp` binary and configure a stdio MCP client to start it with `LINTDRIVE_SHARED_FOLDER` set to an absolute path on the host running the MCP process. That path can be the JuiceFS mount or a specific directory within it. `list_directory` returns up to 200 names. `read_file` reads UTF-8 files up to 128 KiB. The stdio server does not listen on a network port.

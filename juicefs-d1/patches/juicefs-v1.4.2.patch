@@ -1,0 +1,129 @@
+--- a/pkg/meta/tkv.go
++++ b/pkg/meta/tkv.go
+@@ -1123,12 +1123,13 @@
+ 	if val := ctx.Value(txMaxRetryKey{}); val != nil {
+ 		maxRetry = val.(int)
+ 	}
++	txCtx := context.WithValue(ctx, tkvWriteTxnKey{}, true)
+ 	for i := 0; i < maxRetry; i++ {
+ 		if ctx.Canceled() {
+ 			logger.Warnf("Transaction %s interrupted after %s, tried %d, inodes: %v", method.name(ctx), time.Since(start), i+1, inodes)
+ 			return syscall.EINTR
+ 		}
+-		err := m.client.txn(ctx, f, i)
++		err := m.client.txn(txCtx, f, i)
+ 		if eno, ok := err.(syscall.Errno); ok && eno == 0 {
+ 			err = nil
+ 		}
+@@ -1201,6 +1202,31 @@
+ }
+ 
+ func (m *kvMeta) doLookup(ctx Context, parent Ino, name string, inode *Ino, attr *Attr) syscall.Errno {
++	if fp, ok := m.client.(tkvFastPath); ok {
++		buf, a, found, err := fp.fastLookup(ctx, m.entryKey(parent, name), attr != nil)
++		if err != nil {
++			return errno(err)
++		}
++		if !found {
++			return syscall.ENOENT
++		}
++		foundType, foundIno := m.parseEntry(buf)
++		*inode = foundIno
++		if attr == nil {
++			return 0
++		}
++		if m.conf.OpenCache > 0 && m.of.Check(foundIno, attr) {
++			return 0
++		}
++		if a != nil {
++			m.parseAttr(a, attr)
++			m.of.Update(foundIno, attr)
++		} else {
++			logger.Warnf("no attribute for inode %d (%d, %s)", foundIno, parent, name)
++			*attr = Attr{Typ: foundType}
++		}
++		return 0
++	}
+ 	return errno(m.client.simpleTxn(ctx, func(tx *kvTxn) error {
+ 		buf := tx.get(m.entryKey(parent, name))
+ 		if buf == nil {
+@@ -2533,6 +2559,32 @@
+ }
+ 
+ func (m *kvMeta) doReaddir(ctx Context, inode Ino, plus uint8, entries *[]*Entry, limit int) syscall.Errno {
++	if fp, ok := m.client.(tkvFastPath); ok {
++		entryPrefix := m.entryKey(inode, "")
++		rows, err := fp.fastReaddir(ctx, entryPrefix, nextKey(entryPrefix), plus != 0, limit)
++		if err != nil {
++			return errno(err)
++		}
++		prefix := len(entryPrefix)
++		for _, row := range rows {
++			typ, ino := m.parseEntry(row.entry)
++			if len(row.key) == prefix {
++				logger.Errorf("Corrupt entry with empty name: inode %d parent %d", ino, inode)
++				continue
++			}
++			entry := &Entry{
++				Inode: ino,
++				Name:  row.key[prefix:],
++				Attr:  &Attr{Typ: typ},
++			}
++			if plus != 0 && row.attr != nil {
++				m.parseAttr(row.attr, entry.Attr)
++				m.of.Update(ino, entry.Attr)
++			}
++			*entries = append(*entries, entry)
++		}
++		return 0
++	}
+ 	// TODO: handle big directory
+ 	vals, err := m.scanValues(ctx, m.entryKey(inode, ""), limit, nil)
+ 	if err != nil {
+@@ -5079,6 +5131,46 @@
+ 		startKey = m.entryKey(inode, sCursor)
+ 		endKey := nextKey(m.entryKey(inode, ""))
+ 
++		if fp, ok := m.client.(tkvFastPath); ok {
++			rows, err := fp.fastReaddir(ctx, startKey, endKey, plus, total)
++			if err != nil {
++				return nil, nil, err
++			}
++			if cursor != nil {
++				if len(rows) > 0 && bytes.Equal(rows[0].key, startKey) {
++					rows = rows[1:]
++				} else if len(rows) > limit-1 {
++					rows = rows[:limit-1]
++				}
++			}
++			if total > limit && offset <= len(rows) {
++				rows = rows[offset:]
++			}
++			prefix := len(m.entryKey(inode, ""))
++			entries := make([]*Entry, 0, len(rows))
++			for _, row := range rows {
++				typ, ino := m.parseEntry(row.entry)
++				if len(row.key) == prefix {
++					logger.Errorf("Corrupt entry with empty name: inode %d parent %d", ino, inode)
++					continue
++				}
++				entry := &Entry{
++					Inode: ino,
++					Name:  row.key[prefix:],
++					Attr:  &Attr{Typ: typ},
++				}
++				if plus && row.attr != nil {
++					m.parseAttr(row.attr, entry.Attr)
++					m.of.Update(ino, entry.Attr)
++				}
++				entries = append(entries, entry)
++			}
++			if len(entries) == 0 {
++				return nil, nil, nil
++			}
++			return entries[len(entries)-1].Name, entries, nil
++		}
++
+ 		keys, vals, err := m.scan(startKey, endKey, total, nil)
+ 		if err != nil {
+ 			return nil, nil, err
