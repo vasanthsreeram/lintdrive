@@ -386,6 +386,21 @@ impl Connections {
     }
 }
 
+#[cfg(test)]
+impl Connections {
+    /// Moves a device session's expiry into the past.
+    pub fn expire_for_test(&self, token: &str) {
+        let db = self.0.lock().unwrap();
+        for table in ["devices", "personal_devices"] {
+            db.execute(
+                &format!("UPDATE {table} SET expires_at = ?1 WHERE token_hash = ?2"),
+                params![now() - 1, hash(token)],
+            )
+            .unwrap();
+        }
+    }
+}
+
 pub(crate) fn random_hex<const N: usize>() -> String
 where
     rand::distr::StandardUniform: rand::distr::Distribution<[u8; N]>,

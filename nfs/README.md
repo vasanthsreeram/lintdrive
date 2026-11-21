@@ -16,7 +16,12 @@ mkdir -p ~/LintDrive
 mount_nfs -o port=19003,mountport=19003,tcp,vers=3,nolocks,locallocks,actimeo=1,rsize=1048576,wsize=1048576 127.0.0.1:/ ~/LintDrive
 ```
 
-The server has no authentication. It must listen on `127.0.0.1` only.
+The NFS server has no authentication. It must listen on `127.0.0.1` only.
+
+Add `--local-first ~/.lintdrive/local` to answer changes from a folder on this
+computer and upload them in the background, with a crash-safe journal,
+offline writes and conflict copies. See [local-first mode](../docs/local-first.md).
+`nfs/localfirst_test/run.sh` runs its unit tests without building JuiceFS.
 
 ## How it works
 
@@ -71,6 +76,74 @@ with `actimeo=1`. macOS's default attribute cache shows another
 device's changes after about 5 s; `actimeo=1` brings that to about 1 s
 without slowing warm reads, and `actimeo=0` makes warm reads about 40 times
 slower.
+
+## Metadata server (one request per operation)
+
+With Postgres metadata, JuiceFS sends each file operation as 16-45 separate
+SQL statements, each a network round trip from the Mac. `meta-serve` runs
+JuiceFS's own SQL engine next to the database, and the client uses the
+`ldrpc://` metadata URL, which sends each engine call (create, rename,
+unlink, write commit, lookup, ...) as one request:
+
+```sh
+# next to Postgres (HQC1)
+lintdrive-juicefs meta-serve --tls-cert cert.pem --tls-key key.pem --account operator \
+  "postgres://USER@/DB?host=/run/postgresql" 0.0.0.0:17460
+# on the Mac: the device token from `lintdrive-connect connect`, never in arguments
+lintdrive-connect connect -- lintdrive-juicefs nfs ldrpc://meta.example:17460 127.0.0.1:19003 --no-bgjob ...
+```
+
+- The transaction runs on the server and commits before the reply, so an
+  operation still returns only once its metadata is durable.
+- The client keeps JuiceFS's client-side logic (caches, open files,
+  directory statistics). It also keeps what its own changes returned, and a
+  lookup it cannot answer fetches the whole directory with attributes in the
+  same request (up to 4096 entries).
+- **Change notices.** Each client keeps a watch request open on the server,
+  which queues every change (a directory's entries, an inode's attributes)
+  for the other clients and answers at once. While notices arrive the client
+  keeps entries, attributes and listings for 10 s and answers lookups of
+  missing names (macOS makes several per create, rename and delete) from
+  its listings, so repeated work is answered on the Mac and another
+  device's change still reaches it within one round trip. A reply that
+  started before an applied notice is not cached. If the watch breaks, the
+  client drops its cache and falls back to 250 ms listings, which answer
+  missing names only for AppleDouble (`._name`) lookups.
+  `LDRPC_NO_WATCH=1` turns notices off. Only changes made through the
+  server are announced: anything that writes the database directly must
+  not be used alongside long-lived clients.
+- The server keeps no client state beyond the notice queues: each request
+  carries the client's session and, for removals, the files it has open, so
+  a file removed while open keeps its data until it is closed. Restarting
+  the server fails the requests in flight and empties the clients' caches.
+- The server deletes removed files' data and runs the volume's background
+  jobs, so it needs the object store; clients mount with `--no-bgjob`.
+- **Sign-in.** Every connection is TLS 1.3 and signs in before any request
+  is read: the client sends its LintDrive device session token
+  (`LINTDRIVE_SESSION_TOKEN`, which `lintdrive-connect connect -- COMMAND`
+  sets), and `meta-serve` asks the portal (`--portal`, default
+  `http://127.0.0.1:8787`, route `GET /api/device/identity`) whose token it
+  is. Only tokens of the account that owns the volume (`--account`, or
+  `operator` for operator devices) are accepted; no, unknown, expired or
+  revoked tokens, other accounts' tokens and plaintext connections are
+  refused. Each open connection is checked again every `--auth-recheck`
+  (15 s; answers are cached as long), so a revoked device is cut off within
+  about 30 s. `meta-serve` will not start without `--tls-cert`, `--tls-key`
+  and `--account`. Clients check the certificate against the system roots,
+  or `LDRPC_CA_FILE`; `LDRPC_SERVER_NAME` overrides the name checked.
+- **Timeouts.** A request without a reply in `LDRPC_CALL_TIMEOUT` (30 s)
+  fails with EIO and the client reconnects, so a dead link cannot hold the
+  mount or the local-first upload queue for the many minutes TCP takes to
+  give up.
+- Object store keys are part of the volume's settings, which every signed-in
+  client loads; a device token therefore also gives that device the object
+  store keys.
+- Not supported through the server: ACLs, quotas (not enforced), locks across
+  computers (the mount uses `nolocks,locallocks`), `copy_file_range`, and
+  admin commands (`dump`, `load`, `gc`, `fsck`): run those against the
+  database.
+- `build.sh` patches three spots in JuiceFS's SQL engine so it checks the
+  requesting client's open files and session instead of the server's own.
 
 ## Measured on a Mac mini, 20 Nov 2026
 

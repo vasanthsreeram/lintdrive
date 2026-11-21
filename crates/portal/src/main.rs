@@ -1,5 +1,6 @@
 mod access;
 mod connections;
+mod device_identity;
 mod landing;
 mod storage;
 mod tenants;
@@ -146,6 +147,7 @@ fn app(state: Arc<Portal>) -> Router {
         .route("/api/device/start", post(start_device))
         .route("/api/device/token", post(exchange_device))
         .route("/api/device/disconnect", post(disconnect))
+        .route("/api/device/identity", get(device_identity::identity))
         .route("/manage/api", get(status))
         .route("/manage/api/review", post(review))
         .route("/manage/api/approve", post(approve))
