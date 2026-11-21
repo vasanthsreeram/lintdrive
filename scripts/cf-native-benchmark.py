@@ -129,7 +129,8 @@ def run_cmd(stage, argv, env, timeout=180):
             proc.stdout,
             re.I,
         )))
-        raise RuntimeError(f"{stage} failed (exit {proc.returncode}): {'; '.join(clues)}")
+        tail = [ln[-200:] for ln in proc.stdout.splitlines()[-4:] if "bearer" not in ln.lower()]
+        raise RuntimeError(f"{stage} failed (exit {proc.returncode}): {'; '.join(clues)} | {' / '.join(tail)}")
     return proc.stdout
 
 
@@ -446,11 +447,25 @@ def probe_ops(writer, reader, w_stats, r_stats, corpus, files, repo, n, rt_sampl
         out["ops"][name] = measure(fn, n)
         out["ops"][name]["d1_requests"] = round_trips(fn, w_stats, n)
 
+    note("progress", {"stage": "ops", "ops": out["ops"]})
     if "copy" in workloads:
         t0 = perf_counter()
         copy_tree(corpus, files, wd / "tree", fsync=True)
         out["copy_472_fsync_s"] = round(perf_counter() - t0, 3)
         note("progress", {"stage": "copy", "s": out["copy_472_fsync_s"]})
+    try:
+        git_workload(out, wd, repo, workloads)
+    except (subprocess.CalledProcessError, OSError) as err:
+        out["git_error"] = str(err)[:300]
+    if os.environ.get("PROBE_RMTREE") != "1":
+        return out  # opt-in: the volume is destroyed afterwards, so the slow per-file delete is optional
+    t0 = perf_counter()
+    shutil.rmtree(wd)
+    out["rmtree_s"] = round(perf_counter() - t0, 3)
+    return out
+
+
+def git_workload(out, wd, repo, workloads):
     if "git" in workloads and repo:
         t0 = perf_counter()
         subprocess.run(["git", "clone", "-q", "--no-hardlinks", str(repo), str(wd / "repo")], check=True)
@@ -465,10 +480,6 @@ def probe_ops(writer, reader, w_stats, r_stats, corpus, files, repo, n, rt_sampl
             gs.append(perf_counter() - t0)
         out["git_status"] = summary_ms(gs)
         note("progress", {"stage": "git", "clone_s": out["git_clone_s"]})
-    t0 = perf_counter()
-    shutil.rmtree(wd)
-    out["rmtree_s"] = round(perf_counter() - t0, 3)
-    return out
 
 
 def main():

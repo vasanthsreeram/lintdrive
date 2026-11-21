@@ -15,8 +15,11 @@ for item in $PLAN; do
   objs="$WORK/objects-$vol"; rm -rf "$objs"; mkdir -p "$objs"
   echo "== $vol workloads=[$wl] $(date -u +%H:%M:%S)"
   "$JFS" format --storage file --bucket "$objs/" --trash-days 0 "$meta" "$vol" >"$WORK/format-$vol.log" 2>&1
+  # A new process starts without a D1 bookmark and may read a replica that has not seen
+  # the format yet ("database is not formatted"); give replication a moment.
+  sleep "${FORMAT_SETTLE_S:-10}"
   set +e
-  python3 "$HERE/cf-native-benchmark.py" --mode probe --juicefs-bin "$JFS" --meta "$meta" \
+  PROBE_RMTREE="${RMTREE:-0}" python3 "$HERE/cf-native-benchmark.py" --mode probe --juicefs-bin "$JFS" --meta "$meta" \
     --corpus "$WORK/data/corpus" --repo "$WORK/data/flask.git" --label "$vol" \
     --meta-samples "$N" --workloads "$wl" --out "$WORK/results/probe-$vol.json" \
     >"$WORK/results/probe-$vol.log" 2>&1

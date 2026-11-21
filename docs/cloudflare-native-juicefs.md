@@ -114,6 +114,15 @@ Durable Objects with embedded SQLite offer even lower single-region write latenc
 
 ## 5. Latency per metadata operation (expected vs Postgres)
 
+> **Measured 21 Nov 2026: the estimates below did not hold.** Each file operation sent 6–37 D1 requests
+> (not 2–4), and a D1 commit took 75–101 ms inside the Worker from Singapore to the APAC primary
+> (20–28 ms when Worker and primary share a region, Frankfurt to WEUR). From HQC1, create+close took
+> 493 ms and copying 472 files 300 s (meta-serve: 12.5 ms and 9.2 s). From eu01 with an APAC primary,
+> create+close took 1.19 s (Postgres direct at 200 ms: 6.0 s; meta-serve: 0.64 s); uncached GetAttr took
+> 33 ms through a European replica. Several eu01 runs failed with EIO/ETIMEDOUT. Full results, method and
+> caveats: `coordination/2026-11-21-lintdrive/d1-bench/REPORT.md` in Vas's Master folder;
+> reproduce with `scripts/d1-raw-latency.py` and `scripts/d1-bench-host.sh`.
+
 Let $R_{\text{edge}}$ be client-to-nearest-Cloudflare-colo + local D1 replica latency (~10–25 ms in both Singapore and Europe), $R_{\text{primary}}$ be client-to-D1-primary latency (~15 ms same-region, ~180–210 ms cross-region EU↔SG), and $R_{\text{pg}}$ be client-to-HQC1 Postgres RTT (~5 ms from SG01, ~247 ms from EU01).
 
 | Metadata operation | Postgres in SG (`sql.go`) — RTTs | Postgres in SG (EU01 est.) | Naive TKV on D1 — RTTs | Selected `d1://` + fast paths — RTTs | Selected `d1://` APAC primary + auto replicas (SG01 / EU01 est.) |
