@@ -177,8 +177,11 @@ func fromStat(s rpcStat) dirStat { return dirStat{s.Length, s.Space, s.Inodes} }
 
 type rpcMeta struct {
 	*baseMeta
-	addr   string
+	dialer *rpcDialer
 	client *rpc.Client
+	broken bool // client was closed after a request timed out; dial again
+	// how long one request may wait for its reply (rpcCallTimeout)
+	timeout time.Duration
 	// fs statistics not yet sent to the server (see updateStats)
 	newSpace, newInodes int64
 	clientMu            sync.Mutex
@@ -201,30 +204,21 @@ func (m *rpcMeta) watch() {
 }
 
 func newRPCMeta(driver, addr string, conf *Config) (Meta, error) {
-	c, err := dialRPC(addr)
+	d, err := newRPCDialer(addr)
+	if err != nil {
+		return nil, fmt.Errorf("metadata server %s: %s", addr, err)
+	}
+	c, err := d.dial()
 	if err != nil {
 		return nil, fmt.Errorf("connect to metadata server %s: %s", addr, err)
 	}
-	m := &rpcMeta{addr: addr, client: c, cache: newRPCCache(), wid: uint64(time.Now().UnixNano())<<8 | uint64(os.Getpid()&0xff)}
+	m := &rpcMeta{dialer: d, client: c, timeout: rpcCallTimeout, cache: newRPCCache(), wid: uint64(time.Now().UnixNano())<<8 | uint64(os.Getpid()&0xff)}
 	m.baseMeta = newBaseMeta(driver+"://"+addr, conf)
 	m.en = m
 	if !rpcNoWatch {
 		go m.watch()
 	}
 	return m, nil
-}
-
-func dialRPC(addr string) (*rpc.Client, error) {
-	conn, err := net.DialTimeout("tcp", addr, 10*time.Second)
-	if err != nil {
-		return nil, err
-	}
-	if tc, ok := conn.(*net.TCPConn); ok {
-		_ = tc.SetNoDelay(true)
-		_ = tc.SetKeepAlive(true)
-		_ = tc.SetKeepAlivePeriod(15 * time.Second)
-	}
-	return rpc.NewClient(conn), nil
 }
 
 func (m *rpcMeta) ctx(ctx Context, withOpen bool) rpcCtx {
@@ -244,37 +238,99 @@ func (m *rpcMeta) ctx(ctx Context, withOpen bool) rpcCtx {
 	return c
 }
 
-// call sends one request. A broken connection is redialed and the request
-// sent once more only when it never reached the server.
+// rpcCallTimeout bounds one request. A connection that stops answering
+// (a link that drops packets without closing, a dead tunnel) otherwise holds
+// the request, and everything queued behind it, until TCP gives up, which
+// takes many minutes. The watch request is answered within 20 s by the server.
+var rpcCallTimeout = envDuration("LDRPC_CALL_TIMEOUT", 30*time.Second)
+
+func envDuration(name string, def time.Duration) time.Duration {
+	if v, err := time.ParseDuration(os.Getenv(name)); err == nil && v > 0 {
+		return v
+	}
+	return def
+}
+
+// conn returns the current connection, dialling again if the last one was
+// closed after a timeout.
+func (m *rpcMeta) conn() (*rpc.Client, error) {
+	m.clientMu.Lock()
+	defer m.clientMu.Unlock()
+	if m.broken {
+		nc, err := m.dialer.dial()
+		if err != nil {
+			logger.Warnf("reconnect to metadata server %s: %s", m.dialer.addr, err)
+			return nil, err
+		}
+		m.client, m.broken = nc, false
+	}
+	return m.client, nil
+}
+
+// drop closes c after it timed out or broke, unless another request already
+// replaced it; the next request dials again.
+func (m *rpcMeta) drop(c *rpc.Client) {
+	m.clientMu.Lock()
+	defer m.clientMu.Unlock()
+	if m.client == c && !m.broken {
+		_ = c.Close()
+		m.broken = true
+	}
+}
+
+// send runs one request on c and waits at most timeout for its reply.
+func send(c *rpc.Client, req *RPCReq, resp *RPCResp, timeout time.Duration) (err error, timedOut bool) {
+	call := c.Go("M.Do", req, resp, make(chan *rpc.Call, 1))
+	t := time.NewTimer(timeout)
+	defer t.Stop()
+	select {
+	case <-call.Done:
+		return call.Error, false
+	case <-t.C:
+		return syscall.ETIMEDOUT, true
+	}
+}
+
+// call sends one request. A request that never reached the server (the
+// connection had already shut down) is sent once more on a new connection.
+// A request that timed out, or whose connection broke while it was in
+// flight, may have been applied, so it fails with EIO and the caller decides.
 func (m *rpcMeta) call(req *RPCReq) (*RPCResp, error) {
 	if rpcTrace {
 		t0 := time.Now()
 		defer func() { logger.Infof("rpc call %s ino=%d name=%q %s", req.Op, req.Ino, req.Name, time.Since(t0)) }()
 	}
+	timeout := m.timeout
+	if req.Op == "watch" {
+		timeout += 20 * time.Second
+	}
 	var resp RPCResp
-	m.clientMu.Lock()
-	c := m.client
-	m.clientMu.Unlock()
-	err := c.Call("M.Do", req, &resp)
+	c, err := m.conn()
+	if err != nil {
+		return nil, syscall.EIO
+	}
+	err, timedOut := send(c, req, &resp, timeout)
 	if err == rpc.ErrShutdown {
-		m.clientMu.Lock()
-		if m.client == c {
-			if nc, derr := dialRPC(m.addr); derr == nil {
-				m.client = nc
-			} else {
-				logger.Warnf("reconnect to metadata server %s: %s", m.addr, derr)
-			}
+		// the connection had shut down before this request was sent
+		m.drop(c)
+		if c, err = m.conn(); err != nil {
+			return nil, syscall.EIO
 		}
-		c = m.client
-		m.clientMu.Unlock()
 		resp = RPCResp{}
-		err = c.Call("M.Do", req, &resp)
+		err, timedOut = send(c, req, &resp, timeout)
+	}
+	if timedOut {
+		logger.Warnf("metadata rpc %s: no reply in %s; reconnecting", req.Op, timeout)
+		m.drop(c)
+		return nil, syscall.EIO
 	}
 	if err != nil {
 		var se rpc.ServerError
 		if errors.As(err, &se) {
 			return nil, errors.New(string(se))
 		}
+		// any other error means the connection's reader stopped
+		m.drop(c)
 		return nil, syscall.EIO
 	}
 	if resp.Err != "" {
@@ -1023,10 +1079,15 @@ type rpcWatcher struct {
 
 // ServeRPC answers ldrpc clients on l with the SQL engine m (from NewClient
 // on a database URL). Each connection is served until it closes.
-func ServeRPC(meta Meta, l net.Listener) error {
+// Every connection must complete TLS and sign in with a device token that
+// auth accepts (see meta_rpc_auth.go); there is no unauthenticated mode.
+func ServeRPC(meta Meta, l net.Listener, auth *RPCAuth) error {
 	m, ok := meta.(*dbMeta)
 	if !ok {
 		return fmt.Errorf("the metadata server needs a SQL database, got %s", meta.Name())
+	}
+	if auth == nil || auth.TLS == nil || len(auth.TLS.Certificates) == 0 && auth.TLS.GetCertificate == nil || auth.Verify == nil || auth.Account == "" {
+		return fmt.Errorf("the metadata server needs a TLS certificate, a token verifier and the volume's account")
 	}
 	s := rpc.NewServer()
 	if err := s.RegisterName("M", &RPCServer{m: m, watchers: map[uint64]*rpcWatcher{}}); err != nil {
@@ -1039,8 +1100,10 @@ func ServeRPC(meta Meta, l net.Listener) error {
 		}
 		if tc, ok := conn.(*net.TCPConn); ok {
 			_ = tc.SetNoDelay(true)
+			_ = tc.SetKeepAlive(true)
+			_ = tc.SetKeepAlivePeriod(15 * time.Second)
 		}
-		go s.ServeConn(conn)
+		go serveAuthed(s, auth, conn)
 	}
 }
 

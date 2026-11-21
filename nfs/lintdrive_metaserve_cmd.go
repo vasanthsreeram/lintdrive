@@ -4,10 +4,12 @@
 package cmd
 
 import (
+	"crypto/tls"
 	"net"
 	"os"
 	"os/signal"
 	"syscall"
+	"time"
 
 	"github.com/juicedata/juicefs/pkg/chunk"
 	"github.com/juicedata/juicefs/pkg/meta"
@@ -28,13 +30,24 @@ META-URL; each metadata operation is one request, and its transaction runs
 here against the database. The server also deletes the data of removed files
 and runs the volume's background jobs, so it needs the object store too.
 
-There is no authentication: listen on 127.0.0.1 and reach it over an
-authenticated tunnel.
+Every connection is TLS and must sign in with a LintDrive device session
+token (from lintdrive-connect, in LINTDRIVE_SESSION_TOKEN on the client). The
+server asks the portal (--portal) whose token it is and accepts only tokens of
+the account that owns this volume (--account). It asks again every
+--auth-recheck for each open connection and closes it once the token is
+revoked or expired.
 
 Example:
-$ juicefs meta-serve "postgres://localhost/jfs?host=/run/postgresql" 127.0.0.1:17460
-$ juicefs nfs ldrpc://127.0.0.1:17460 127.0.0.1:19003 --no-bgjob`,
-		Flags: expandFlags(clientFlags(0), shareInfoFlags()),
+$ juicefs meta-serve --tls-cert cert.pem --tls-key key.pem --account operator \
+    "postgres://localhost/jfs?host=/run/postgresql" 0.0.0.0:17460
+$ LINTDRIVE_SESSION_TOKEN=... juicefs nfs ldrpc://meta.example:17460 127.0.0.1:19003 --no-bgjob`,
+		Flags: expandFlags(clientFlags(0), shareInfoFlags(), []cli.Flag{
+			&cli.StringFlag{Name: "tls-cert", Usage: "TLS certificate (PEM) the server presents"},
+			&cli.StringFlag{Name: "tls-key", Usage: "private key (PEM) of --tls-cert"},
+			&cli.StringFlag{Name: "portal", Value: "http://127.0.0.1:8787", Usage: "LintDrive portal that checks device tokens"},
+			&cli.StringFlag{Name: "account", Usage: "portal account that owns this volume (\"operator\" for the operator's devices)"},
+			&cli.DurationFlag{Name: "auth-recheck", Value: 15 * time.Second, Usage: "how often each connection's token is checked again"},
+		}),
 	}
 }
 
@@ -71,10 +84,24 @@ func metaServe(c *cli.Context) error {
 		os.Exit(0)
 	}()
 
+	if c.String("tls-cert") == "" || c.String("tls-key") == "" || c.String("account") == "" {
+		logger.Fatalf("meta-serve needs --tls-cert, --tls-key and --account: it never serves without TLS and sign-in")
+	}
+	cert, err := tls.LoadX509KeyPair(c.String("tls-cert"), c.String("tls-key"))
+	if err != nil {
+		logger.Fatalf("TLS certificate: %s", err)
+	}
+	recheck := c.Duration("auth-recheck")
+	auth := &meta.RPCAuth{
+		TLS:     &tls.Config{Certificates: []tls.Certificate{cert}, MinVersion: tls.VersionTLS13},
+		Verify:  meta.NewPortalVerifier(c.String("portal"), recheck),
+		Account: c.String("account"),
+		Recheck: recheck,
+	}
 	listener, err := net.Listen("tcp", listenAddr)
 	if err != nil {
 		logger.Fatalf("listen on %s: %s", listenAddr, err)
 	}
-	logger.Infof("Metadata server listening on %s", listener.Addr())
-	return meta.ServeRPC(metaCli, listener)
+	logger.Infof("Metadata server listening on %s (TLS, device sign-in for account %q)", listener.Addr(), auth.Account)
+	return meta.ServeRPC(metaCli, listener, auth)
 }

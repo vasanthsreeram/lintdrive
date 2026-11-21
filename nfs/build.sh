@@ -29,7 +29,9 @@ done
 # open, and records it for later deletion, with its own session and open
 # files; on the server those belong to the client that sent the request.
 cp "$here/meta_rpc.go" pkg/meta/lintdrive_meta_rpc.go
+cp "$here/meta_rpc_auth.go" pkg/meta/lintdrive_meta_rpc_auth.go
 cp "$here/meta_rpc_test.go" pkg/meta/lintdrive_meta_rpc_test.go
+cp "$here/meta_rpc_auth_test.go" pkg/meta/lintdrive_meta_rpc_auth_test.go
 perl -0pi -e 's/(Nlink == 0 && )m\.sid > 0 \{\n(\s*)opened = m\.of\.IsOpen\(/$1m.ctxSid(ctx) > 0 {\n$2opened = m.ctxIsOpen(ctx, /g == 2 or die "unlink/rename open anchor"' pkg/meta/sql.go
 perl -0pi -e 's/if m\.sid > 0 \{\n(\s*)opened = m\.of\.IsOpen\(/if m.ctxSid(ctx) > 0 {\n$1opened = m.ctxIsOpen(ctx, /g == 1 or die "batch unlink open anchor"' pkg/meta/sql.go
 perl -0pi -e 's/sustained\{Sid: m\.sid, Inode:/sustained{Sid: m.ctxSid(ctx), Inode:/g == 3 or die "sustained anchor"' pkg/meta/sql.go

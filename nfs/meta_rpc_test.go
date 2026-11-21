@@ -5,8 +5,6 @@ package meta
 
 import (
 	"fmt"
-	"net"
-	"path"
 	"sync"
 	"syscall"
 	"testing"
@@ -15,45 +13,12 @@ import (
 	"xorm.io/xorm"
 )
 
-// rpcPair starts a metadata server on a fresh SQLite volume and returns two
-// ldrpc clients with sessions, as two devices would have.
+// rpcPair starts a metadata server (TLS and device sign-in, see
+// meta_rpc_auth_test.go) on a fresh SQLite volume and returns two ldrpc
+// clients with sessions, as two devices of one account would have.
 func rpcPair(t *testing.T) (server *dbMeta, a, b Meta) {
-	sm, err := newSQLMeta("sqlite3", path.Join(t.TempDir(), "rpc.db"), testConfig())
-	if err != nil {
-		t.Fatalf("create meta: %s", err)
-	}
-	if err := sm.Init(testFormat(), true); err != nil {
-		t.Fatalf("init: %s", err)
-	}
-	server = sm.(*dbMeta)
-	deleted := make(chan uint64, 1000)
-	server.OnMsg(DeleteSlice, func(args ...interface{}) error {
-		deleted <- args[0].(uint64)
-		return nil
-	})
-	if err := server.NewSession(true); err != nil {
-		t.Fatalf("server session: %s", err)
-	}
-	l, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	go func() { _ = ServeRPC(server, l) }()
-	t.Cleanup(func() { _ = l.Close(); _ = server.CloseSession() })
-	client := func() Meta {
-		conf := testConfig()
-		conf.NoBGJob = true
-		m := NewClient("ldrpc://"+l.Addr().String(), conf)
-		if _, err := m.Load(true); err != nil {
-			t.Fatalf("load: %s", err)
-		}
-		if err := m.NewSession(true); err != nil {
-			t.Fatalf("session: %s", err)
-		}
-		t.Cleanup(func() { _ = m.CloseSession() })
-		return m
-	}
-	return server, client(), client()
+	server, portal, addr := rpcAuthServer(t, "acct", time.Minute)
+	return server, rpcClient(t, addr, portal.issue("acct")), rpcClient(t, addr, portal.issue("acct"))
 }
 
 func TestRPCFileOps(t *testing.T) {
