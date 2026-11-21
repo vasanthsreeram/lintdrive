@@ -67,6 +67,9 @@ def drain(t_end):
     """seconds from t_end until the writer's upload queue is empty"""
     if not a.status:
         return None
+    # status.json is rewritten every second: skip a copy from before t_end
+    while now() - t_end < 1.2 and pending() == 0:
+        time.sleep(0.1)
     while pending() != 0:
         if now() - t_end > a.timeout:
             return None
