@@ -348,6 +348,129 @@ def large_file_test(corpus, writer, reader, rounds=3):
     }
 
 
+NOCACHE_FLAGS = ["--attr-cache=0", "--entry-cache=0", "--dir-entry-cache=0", "--open-cache=0"]
+
+
+def read_stats(path):
+    try:
+        d = json.loads(Path(path).read_text())
+        return d.get("reads", 0) + d.get("writes", 0)
+    except (OSError, ValueError):
+        return None
+
+
+def probe_ops(writer, reader, w_stats, r_stats, corpus, files, repo, n, rt_samples, workloads, reads_only=False):
+    """Per-operation latency (median/p95) plus D1 requests per op, in the op definitions of
+    bench/eu-probe.py (branch meta-rpc) so results line up with the Postgres/meta-serve runs.
+    Read ops run on `reader` (all FUSE/JuiceFS caches off); write ops on `writer` (LintDrive
+    cached profile, durable: no --writeback)."""
+    tag = uuid4().hex[:8]
+    wd = writer / f"probe-{tag}"
+    rd = reader / f"probe-{tag}"
+    wd.mkdir()
+    blob = os.urandom(4096)
+    mib = os.urandom(1 << 20)
+    lst = wd / "list"
+    lst.mkdir()
+    for i in range(100):
+        (lst / f"s{i:03d}").write_bytes(blob)
+    deadline = perf_counter() + 60
+    while not (rd / "list" / "s099").exists():
+        if perf_counter() > deadline:
+            raise TimeoutError("reader did not see the probe directory")
+        sleep(0.05)
+
+    def fsync_write(path, body):
+        with open(path, "wb") as f:
+            f.write(body)
+            f.flush()
+            os.fsync(f.fileno())
+
+    def measure(fn, count):
+        times = []
+        for i in range(count):
+            t0 = perf_counter()
+            fn(i)
+            times.append(perf_counter() - t0)
+        return summary_ms(times)
+
+    def round_trips(fn, stats_file, base):
+        rts = []
+        for j in range(rt_samples):
+            sleep(0.35)
+            before = read_stats(stats_file)
+            fn(base + j)
+            sleep(0.35)
+            after = read_stats(stats_file)
+            if before is not None and after is not None:
+                rts.append(after - before)
+        return sorted(rts)
+
+    out = {"ops": {}}
+    dfd = os.open(rd / "list", os.O_RDONLY)
+    ffd = os.open(rd / "list" / "s000", os.O_RDONLY)
+    try:
+        reads = {
+            "getattr": lambda i: os.fstat(ffd),
+            "lookup": lambda i: os.stat(f"s{i % 100:03d}", dir_fd=dfd),
+            "readdir_100": lambda i: os.listdir(rd / "list"),
+        }
+        for name, fn in reads.items():
+            fn(0)
+            out["ops"][name] = measure(fn, n)
+            out["ops"][name]["d1_requests"] = round_trips(fn, r_stats, 0)
+    finally:
+        os.close(ffd)
+        os.close(dfd)
+
+    out["reader_hits_after_reads"] = json.loads(Path(r_stats).read_text()) if Path(r_stats).is_file() else None
+    if reads_only:
+        shutil.rmtree(wd)
+        return out
+
+    (wd / "e.py").write_bytes(blob)
+
+    def save(i):
+        fsync_write(wd / "e.py.swp", blob + b"%d" % i)
+        os.rename(wd / "e.py.swp", wd / "e.py")
+
+    writes = [
+        ("create_close_4k", lambda i: (wd / f"c{i}").write_bytes(blob)),
+        ("write_1mib_fsync", lambda i: fsync_write(wd / f"m{i}", mib)),
+        ("rename", lambda i: os.rename(wd / f"c{i}", wd / f"r{i}")),
+        ("editor_save", save),
+        ("mkdir", lambda i: (wd / f"dir{i}").mkdir()),
+        ("unlink", lambda i: os.unlink(wd / f"r{i}")),
+    ]
+    for name, fn in writes:
+        out["ops"][name] = measure(fn, n)
+        out["ops"][name]["d1_requests"] = round_trips(fn, w_stats, n)
+
+    if "copy" in workloads:
+        t0 = perf_counter()
+        copy_tree(corpus, files, wd / "tree", fsync=True)
+        out["copy_472_fsync_s"] = round(perf_counter() - t0, 3)
+        note("progress", {"stage": "copy", "s": out["copy_472_fsync_s"]})
+    if "git" in workloads and repo:
+        t0 = perf_counter()
+        subprocess.run(["git", "clone", "-q", "--no-hardlinks", str(repo), str(wd / "repo")], check=True)
+        out["git_clone_s"] = round(perf_counter() - t0, 3)
+        out["repo_files"] = sum(len(f) for root, _, f in os.walk(wd / "repo") if ".git" not in Path(root).parts)
+        st = ["git", "-C", str(wd / "repo"), "status", "--porcelain"]
+        subprocess.run(st, capture_output=True, check=True)
+        gs = []
+        for _ in range(5):
+            t0 = perf_counter()
+            subprocess.run(st, capture_output=True, check=True)
+            gs.append(perf_counter() - t0)
+        out["git_status"] = summary_ms(gs)
+        note("progress", {"stage": "git", "clone_s": out["git_clone_s"]})
+    t0 = perf_counter()
+    shutil.rmtree(wd)
+    out["rmtree_s"] = round(perf_counter() - t0, 3)
+    return out
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--juicefs-bin", required=True, help="Path to juicefs / juicefs-d1 binary")
@@ -361,6 +484,14 @@ def main():
     parser.add_argument("--skip-large", action="store_true")
     parser.add_argument("--skip-copy", action="store_true", help="Read-only benchmark against an existing --tree-subdir")
     parser.add_argument("--tree-subdir", default="", help="Existing subdir inside mount for read-only cross-region testing")
+    parser.add_argument("--mode", choices=["full", "probe"], default="full",
+                        help="probe: per-op latency and D1 requests per op (eu-probe op definitions)")
+    parser.add_argument("--repo", type=Path, help="probe: local git repository to clone (e.g. flask.git)")
+    parser.add_argument("--workloads", default="copy,git", help="probe: comma-separated subset of copy,git ('' for none)")
+    parser.add_argument("--rt-samples", type=int, default=3, help="probe: samples used to count D1 requests per op")
+    parser.add_argument("--out", type=Path, help="probe: write the result JSON here")
+    parser.add_argument("--reader-meta", help="probe: metadata URI for the reader mount (default --meta)")
+    parser.add_argument("--reads-only", action="store_true", help="probe: skip write ops and workloads")
     args = parser.parse_args()
 
     profiles = [p.strip() for p in args.profiles.split(",") if p.strip() in PROFILES]
@@ -377,7 +508,7 @@ def main():
     workdir = Path(tempfile.mkdtemp(prefix="lintdrive-cf-bench-"))
     mounts = []
 
-    def mount_one(tag, extra_flags):
+    def mount_one(tag, extra_flags, meta=None):
         mp = workdir / f"mnt-{tag}"
         cache_dir = workdir / f"cache-{tag}"
         stats_file = workdir / f"stats-{tag}.json"
@@ -394,7 +525,7 @@ def main():
                 "--cache-size", "1024",
                 "--log", "/dev/null",
                 *extra_flags,
-                args.meta,
+                meta or args.meta,
                 str(mp),
             ],
             m_env,
@@ -432,6 +563,26 @@ def main():
         "search_hits": expected_hits,
         "profiles": profiles,
     })
+
+    if args.mode == "probe":
+        try:
+            writer, w_stats = mount_one("probe-writer", CACHED_FLAGS)
+            reader, r_stats = mount_one("probe-reader", NOCACHE_FLAGS, args.reader_meta)
+            workloads = {w for w in args.workloads.split(",") if w}
+            res = probe_ops(writer, reader, w_stats, r_stats, args.corpus, files, args.repo,
+                            args.meta_samples, args.rt_samples, workloads, args.reads_only)
+            res["label"] = args.label
+            res["reader_d1_stats"] = unmount_one(reader, r_stats)
+            res["writer_d1_stats"] = unmount_one(writer, w_stats)
+            note("probe_result", res)
+            if args.out:
+                args.out.write_text(json.dumps(res, indent=1))
+        finally:
+            for mp, sf in reversed(list(mounts)):
+                unmount_one(mp, sf)
+            shutil.rmtree(workdir, ignore_errors=True)
+        note("finished", {"label": args.label})
+        return
 
     trial_root_name = f"bench-{uuid4().hex[:8]}"
     try:
