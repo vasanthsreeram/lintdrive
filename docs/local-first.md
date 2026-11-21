@@ -154,6 +154,12 @@ cached listings, carry on. A listing that is not cached waits up to 10 s
 next 5 s uncached listings fail at once. Reading a shared file that was never copied here needs the shared
 volume. On reconnect the queue uploads in order.
 
+With the metadata server (`ldrpc://`, see [nfs/README.md](../nfs/README.md#metadata-server-one-request-per-operation)),
+an upload request whose reply never arrives fails after `LDRPC_CALL_TIMEOUT`
+(30 s) and the connection is dialled again, so the queue carries on after a
+dead link. With Postgres as the metadata URL there is no per-query timeout:
+a lost reply holds the queue until TCP gives up.
+
 ## Status for the desktop app
 
 `DIR/status.json`, rewritten every second:
