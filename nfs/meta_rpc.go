@@ -348,7 +348,7 @@ func (m *rpcMeta) callErrno(req *RPCReq) (*RPCResp, syscall.Errno) {
 		}
 		return resp, syscall.EIO
 	}
-	return resp, syscall.Errno(resp.Errno)
+	return resp, nativeErrno(resp.Errno)
 }
 
 func (m *rpcMeta) Name() string { return "ldrpc" }
@@ -679,7 +679,7 @@ func (m *rpcMeta) doReadlink(ctx Context, inode Ino, noatime bool) (int64, []byt
 		return 0, nil, err
 	}
 	if r.Errno != 0 {
-		return 0, nil, syscall.Errno(r.Errno)
+		return 0, nil, nativeErrno(r.Errno)
 	}
 	return r.I64, r.Bytes, nil
 }
@@ -1132,13 +1132,52 @@ func errStr(err error) string {
 	return err.Error()
 }
 
+// Error numbers travel in Linux numbering: macOS numbers most errors above
+// 34 differently (ENOTEMPTY is 39 on Linux and 66 on macOS, where 39 means
+// EDESTADDRREQ), and a Mac client talks to a Linux server.
+var rpcWireErrnos = []struct {
+	wire   uint32
+	native syscall.Errno
+}{
+	{11, syscall.EAGAIN}, {35, syscall.EDEADLK}, {36, syscall.ENAMETOOLONG}, {37, syscall.ENOLCK},
+	{38, syscall.ENOSYS}, {39, syscall.ENOTEMPTY}, {40, syscall.ELOOP}, {61, ENOATTR},
+	{75, syscall.EOVERFLOW}, {95, syscall.ENOTSUP}, {95, syscall.EOPNOTSUPP}, {110, syscall.ETIMEDOUT},
+	{111, syscall.ECONNREFUSED}, {116, syscall.ESTALE}, {122, syscall.EDQUOT}, {125, syscall.ECANCELED},
+}
+
+// wireErrno is e's Linux number; numbers 1-34 other than 11 are the same on
+// Linux and macOS, and anything else without a known equivalent is EIO.
+func wireErrno(e syscall.Errno) uint32 {
+	for _, w := range rpcWireErrnos {
+		if w.native == e {
+			return w.wire
+		}
+	}
+	if e <= 34 {
+		return uint32(e)
+	}
+	return uint32(syscall.EIO)
+}
+
+func nativeErrno(w uint32) syscall.Errno {
+	for _, x := range rpcWireErrnos {
+		if x.wire == w {
+			return x.native
+		}
+	}
+	if w <= 34 {
+		return syscall.Errno(w)
+	}
+	return syscall.EIO
+}
+
 func errnoOf(err error) (uint32, string) {
 	if err == nil {
 		return 0, ""
 	}
 	var en syscall.Errno
 	if errors.As(err, &en) {
-		return uint32(en), ""
+		return wireErrno(en), ""
 	}
 	return 0, err.Error()
 }
@@ -1380,7 +1419,7 @@ func (s *RPCServer) Do(q *RPCReq, r *RPCResp) error {
 			s.publish(q.Ctx.Wid, rpcInval{Ino: q.Ino})
 		}
 	}
-	r.Errno = uint32(st) | r.Errno
+	r.Errno = wireErrno(st) | r.Errno
 	return nil
 }
 

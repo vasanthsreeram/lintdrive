@@ -372,3 +372,21 @@ func TestRPCCallTimeout(t *testing.T) {
 		t.Fatalf("mkdir after reconnect: %s", st)
 	}
 }
+
+// TestRPCErrnoWire: error numbers cross between platforms in Linux numbering
+// (a Mac client of a Linux server got EDESTADDRREQ for ENOTEMPTY before).
+func TestRPCErrnoWire(t *testing.T) {
+	for _, e := range []syscall.Errno{syscall.ENOENT, syscall.EEXIST, syscall.ENOTDIR, syscall.EISDIR, syscall.EACCES,
+		syscall.EPERM, syscall.EINVAL, syscall.ENOSPC, syscall.EROFS, syscall.EXDEV, syscall.EIO, syscall.EAGAIN,
+		syscall.ENOTEMPTY, syscall.ENAMETOOLONG, syscall.ELOOP, ENOATTR, syscall.ENOTSUP, syscall.ETIMEDOUT, syscall.EDQUOT} {
+		if got := nativeErrno(wireErrno(e)); got != e {
+			t.Errorf("%v (%d) came back as %v", e, e, got)
+		}
+	}
+	if w := wireErrno(syscall.ENOTEMPTY); w != 39 {
+		t.Errorf("ENOTEMPTY on the wire is %d, want Linux's 39", w)
+	}
+	if e := nativeErrno(39); e != syscall.ENOTEMPTY {
+		t.Errorf("wire 39 is %v here, want ENOTEMPTY", e)
+	}
+}
