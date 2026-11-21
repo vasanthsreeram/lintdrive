@@ -69,7 +69,7 @@ impl fmt::Display for JuiceFsError {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::InvalidMetadataEndpoint => formatter.write_str(
-                "Use a Postgres endpoint with no password and an encrypted connection, or an absolute SQLite endpoint.",
+                "Use a credential-free TLS Postgres or Cloudflare D1 endpoint, or an absolute SQLite endpoint.",
             ),
             Self::InvalidMountPoint => {
                 formatter.write_str("Use an absolute folder path or an unused Windows drive letter.")
@@ -187,6 +187,25 @@ fn validate_metadata_endpoint(endpoint: &str) -> Result<(), JuiceFsError> {
 
     let url = Url::parse(endpoint).map_err(|_| JuiceFsError::InvalidMetadataEndpoint)?;
     let params: Vec<_> = url.query_pairs().collect();
+    if url.scheme() == "d1" {
+        let valid_consistency = match params.as_slice() {
+            [] => true,
+            [(key, value)] => {
+                key == "consistency" && matches!(value.as_ref(), "session" | "eventual" | "strong")
+            }
+            _ => false,
+        };
+        if !url.has_host()
+            || !url.username().is_empty()
+            || url.password().is_some()
+            || url.fragment().is_some()
+            || !valid_consistency
+        {
+            return Err(invalid);
+        }
+        return Ok(());
+    }
+
     let valid_tls = match params.as_slice() {
         [] => true,
         [(key, value)] => {
@@ -268,6 +287,19 @@ mod tests {
     }
 
     #[test]
+    fn accepts_encrypted_d1_endpoints() {
+        for endpoint in [
+            "d1://lintdrive-d1-meta.example.workers.dev",
+            "d1://lintdrive-d1-meta.example.workers.dev/vol1",
+            "d1://lintdrive-d1-meta.example.workers.dev/db/weur/vol1?consistency=session",
+            "d1://lintdrive-d1-meta.example.workers.dev/vol1?consistency=eventual",
+            "d1://lintdrive-d1-meta.example.workers.dev?consistency=strong",
+        ] {
+            assert!(validate_metadata_endpoint(endpoint).is_ok(), "{endpoint}");
+        }
+    }
+
+    #[test]
     fn refuses_to_pass_credentials_or_insecure_options_to_the_client() {
         for endpoint in [
             "postgres://user:example@db.example/lintdrive",
@@ -275,8 +307,15 @@ mod tests {
             "postgres://user@db.example/lintdrive?sslmode=disable",
             "postgres://user@db.example/lintdrive?sslmode=require&sslmode=disable",
             "sqlite3://relative.db",
+            "d1+http://127.0.0.1:8787/vol1",
+            "d1://user@lintdrive-d1-meta.example.workers.dev/vol1",
+            "d1://user:secret@lintdrive-d1-meta.example.workers.dev/vol1",
+            "d1://lintdrive-d1-meta.example.workers.dev/vol1?token=secret",
+            "d1://lintdrive-d1-meta.example.workers.dev/vol1?consistency=invalid",
+            "d1://lintdrive-d1-meta.example.workers.dev/vol1#frag",
+            "d1:///vol1",
         ] {
-            assert!(validate_metadata_endpoint(endpoint).is_err());
+            assert!(validate_metadata_endpoint(endpoint).is_err(), "{endpoint}");
         }
     }
 }
