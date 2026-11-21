@@ -16,12 +16,23 @@ if [ ! -d "$work/juicefs/.git" ]; then
   git clone --quiet --depth 1 --branch "$juicefs_version" https://github.com/juicedata/juicefs.git "$work/juicefs"
 fi
 cd "$work/juicefs"
-git checkout --quiet -- cmd/main.go go.mod go.sum
-cp "$here"/lintdrive_nfs_*.go cmd/
-grep -q 'cmdNFS(),' cmd/main.go || sed -i.orig 's/^\([[:space:]]*\)cmdWebDav(),$/&\
-\1cmdNFS(),/' cmd/main.go
-rm -f cmd/main.go.orig
-grep -q 'cmdNFS(),' cmd/main.go || { echo "could not register cmdNFS in cmd/main.go" >&2; exit 1; }
+git checkout --quiet -- cmd/main.go go.mod go.sum pkg/meta/sql.go
+cp "$here"/lintdrive_nfs_*.go "$here"/lintdrive_metaserve_cmd.go cmd/
+for c in cmdNFS cmdMetaServe; do
+  grep -q "$c()," cmd/main.go || sed -i.orig "s/^\([[:space:]]*\)cmdWebDav(),\$/&\\
+\1$c(),/" cmd/main.go
+  rm -f cmd/main.go.orig
+  grep -q "$c()," cmd/main.go || { echo "could not register $c in cmd/main.go" >&2; exit 1; }
+done
+# Metadata RPC (see meta_rpc.go): an ldrpc:// client engine and the server
+# side of meta-serve. The SQL engine decides whether a removed file is still
+# open, and records it for later deletion, with its own session and open
+# files; on the server those belong to the client that sent the request.
+cp "$here/meta_rpc.go" pkg/meta/lintdrive_meta_rpc.go
+cp "$here/meta_rpc_test.go" pkg/meta/lintdrive_meta_rpc_test.go
+perl -0pi -e 's/(Nlink == 0 && )m\.sid > 0 \{\n(\s*)opened = m\.of\.IsOpen\(/$1m.ctxSid(ctx) > 0 {\n$2opened = m.ctxIsOpen(ctx, /g == 2 or die "unlink/rename open anchor"' pkg/meta/sql.go
+perl -0pi -e 's/if m\.sid > 0 \{\n(\s*)opened = m\.of\.IsOpen\(/if m.ctxSid(ctx) > 0 {\n$1opened = m.ctxIsOpen(ctx, /g == 1 or die "batch unlink open anchor"' pkg/meta/sql.go
+perl -0pi -e 's/sustained\{Sid: m\.sid, Inode:/sustained{Sid: m.ctxSid(ctx), Inode:/g == 3 or die "sustained anchor"' pkg/meta/sql.go
 go get "github.com/willscott/go-nfs@$go_nfs_version"
 # go-nfs answers every WRITE as FILE_SYNC and ignores COMMIT. The adapter
 # buffers writes, so patch a copy: a filesystem that buffers answers UNSTABLE,

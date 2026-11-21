@@ -251,19 +251,11 @@ func (b *jfsBilly) ReadDir(name string) ([]os.FileInfo, error) {
 	return out, nil
 }
 
+// MkdirAll creates the directory first and its parents only if they are
+// missing: go-nfs calls it for every MKDIR, and creating each parent from
+// the root costs a metadata round trip per path component.
 func (b *jfsBilly) MkdirAll(name string, perm os.FileMode) error {
-	p := clean(name)
-	cur := ""
-	for _, part := range strings.Split(strings.Trim(p, "/"), "/") {
-		if part == "" {
-			continue
-		}
-		cur += "/" + part
-		if e := b.fs.Mkdir(b.ctx, cur, uint16(perm.Perm()), 0); e != 0 && e != syscall.EEXIST {
-			return e
-		}
-	}
-	return nil
+	return errOf(b.fs.MkdirAll0(b.ctx, clean(name), uint16(perm.Perm()), 0, true))
 }
 
 func (b *jfsBilly) Symlink(target, link string) error {
