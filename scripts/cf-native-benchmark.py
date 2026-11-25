@@ -360,7 +360,8 @@ def read_stats(path):
         return None
 
 
-def probe_ops(writer, reader, w_stats, r_stats, corpus, files, repo, n, rt_samples, workloads, reads_only=False):
+def probe_ops(writer, reader, w_stats, r_stats, corpus, files, repo, n, rt_samples, workloads, reads_only=False,
+              writes_only=False):
     """Per-operation latency (median/p95) plus D1 requests per op, in the op definitions of
     bench/eu-probe.py (branch meta-rpc) so results line up with the Postgres/meta-serve runs.
     Read ops run on `reader` (all FUSE/JuiceFS caches off); write ops on `writer` (LintDrive
@@ -408,21 +409,23 @@ def probe_ops(writer, reader, w_stats, r_stats, corpus, files, repo, n, rt_sampl
         return sorted(rts)
 
     out = {"ops": {}}
-    dfd = os.open(rd / "list", os.O_RDONLY)
-    ffd = os.open(rd / "list" / "s000", os.O_RDONLY)
+    reads_done = writes_only
+    dfd = None if reads_done else os.open(rd / "list", os.O_RDONLY)
+    ffd = None if reads_done else os.open(rd / "list" / "s000", os.O_RDONLY)
     try:
         reads = {
             "getattr": lambda i: os.fstat(ffd),
             "lookup": lambda i: os.stat(f"s{i % 100:03d}", dir_fd=dfd),
             "readdir_100": lambda i: os.listdir(rd / "list"),
         }
-        for name, fn in reads.items():
+        for name, fn in ([] if reads_done else reads.items()):
             fn(0)
             out["ops"][name] = measure(fn, n)
             out["ops"][name]["d1_requests"] = round_trips(fn, r_stats, 0)
     finally:
-        os.close(ffd)
-        os.close(dfd)
+        for fd in (ffd, dfd):
+            if fd is not None:
+                os.close(fd)
 
     out["reader_hits_after_reads"] = json.loads(Path(r_stats).read_text()) if Path(r_stats).is_file() else None
     if reads_only:
@@ -503,6 +506,11 @@ def main():
     parser.add_argument("--out", type=Path, help="probe: write the result JSON here")
     parser.add_argument("--reader-meta", help="probe: metadata URI for the reader mount (default --meta)")
     parser.add_argument("--reads-only", action="store_true", help="probe: skip write ops and workloads")
+    parser.add_argument("--single-mount", action="store_true",
+                        help="probe: one mount at a time (read ops on an uncached mount, then write ops on a cached "
+                             "mount) for metadata engines that allow one client connection")
+    parser.add_argument("--stats-file", type=Path,
+                        help="probe: external round-trip counter file (e.g. pg-wire-counter.py) for every mount")
     args = parser.parse_args()
 
     profiles = [p.strip() for p in args.profiles.split(",") if p.strip() in PROFILES]
@@ -525,6 +533,8 @@ def main():
         stats_file = workdir / f"stats-{tag}.json"
         mp.mkdir(parents=True)
         m_env = dict(env, JFS_D1_STATS_FILE=str(stats_file))
+        if args.stats_file:
+            stats_file = args.stats_file
         run_cmd(
             f"mount {tag}",
             [
@@ -555,6 +565,8 @@ def main():
             timeout=600,
         )
         mounts[:] = [(p, s) for p, s in mounts if p != mp]
+        if args.stats_file:
+            return json.loads(stats_file.read_text()) if stats_file.is_file() else None
         deadline = perf_counter() + 5.0
         while not stats_file.is_file() and perf_counter() < deadline:
             sleep(0.05)
@@ -574,6 +586,33 @@ def main():
         "search_hits": expected_hits,
         "profiles": profiles,
     })
+
+    if args.mode == "probe" and args.single_mount:
+        try:
+            workloads = {w for w in args.workloads.split(",") if w}
+            reader, r_stats = mount_one("probe-reader", NOCACHE_FLAGS, args.reader_meta)
+            res = probe_ops(reader, reader, r_stats, r_stats, args.corpus, files, args.repo,
+                            args.meta_samples, args.rt_samples, workloads, reads_only=True)
+            res["reader_d1_stats"] = unmount_one(reader, r_stats)
+            if not args.reads_only:
+                sleep(float(os.environ.get("SINGLE_MOUNT_SETTLE_S", "10")))
+                writer, w_stats = mount_one("probe-writer", CACHED_FLAGS)
+                wres = probe_ops(writer, writer, w_stats, w_stats, args.corpus, files, args.repo,
+                                 args.meta_samples, args.rt_samples, workloads, writes_only=True)
+                res["ops"].update(wres.pop("ops"))
+                res.update(wres)
+                res["writer_d1_stats"] = unmount_one(writer, w_stats)
+            res["label"] = args.label
+            res["single_mount"] = True
+            note("probe_result", res)
+            if args.out:
+                args.out.write_text(json.dumps(res, indent=1))
+        finally:
+            for mp, sf in reversed(list(mounts)):
+                unmount_one(mp, sf)
+            shutil.rmtree(workdir, ignore_errors=True)
+        note("finished", {"label": args.label})
+        return
 
     if args.mode == "probe":
         try:
